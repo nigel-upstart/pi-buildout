@@ -64,6 +64,20 @@ selected directly or by the router. The extension uses the existing provider and
 The regular installer leaves Fast off. The extension has no automatic expiry. To stop requesting priority, exit the
 Fast-enabled session and launch Pi without the flag.
 
+On Pi 1.3.0 or later, Fast adds one `codex-fast-service-tier` custom entry to Pi's session JSONL after the first turn
+that requests priority for each Codex model selection. Subsequent turns with the same selection do not add entries.
+Switching away and back, opening a new session, or reloading the extension starts a new sample. Other providers are
+untouched.
+
+The entry contains `provider`, `model`, `requestedServiceTier`, and `reportedServiceTier`. The reported value comes from
+the terminal response on SSE or WebSocket and can differ from `"priority"`; `null` means the provider did not report a
+tier for that turn. It is not a billing confirmation. Fast writes no raw payloads, headers, or stream events and does
+not require an OpenTelemetry exporter. To inspect a saved session:
+
+```bash
+jq -c 'select(.type == "custom" and .customType == "codex-fast-service-tier") | .data' /path/to/session.jsonl
+```
+
 ### Internal npm prereleases
 
 Six independently versioned alpha packages live in [`packages/`](packages/README.md): router and OTel ship together with

@@ -1162,13 +1162,21 @@ the existing Node test runner remains in place.
 
 ## Temporary Codex Fast extension
 
-- Source: `@earendil-works/pi-coding-agent@1.3.0` and `@earendil-works/pi-ai@1.3.0`
-- Canonical repository: <https://github.com/earendil-works/pi/tree/v1.3.0>
-- License declared by both packages: MIT
+- Source: Pi (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, and `@earendil-works/pi-telemetry`), MIT.
+  Reviewed [v1.3.0](https://github.com/earendil-works/pi/tree/v1.3.0) (`71023aec1546d6d677a65669c5665c0927ce0dd0`) and
+  [v1.7.0](https://github.com/earendil-works/pi/tree/v1.7.0) (`fb0fe823539f6d04850f6e34748c01f01f212e1f`).
+- Source: OpenAI's public Responses API [create reference][codex-responses-create] and [streaming event
+  reference][codex-responses-events]. Live documentation; no revision or code license was stated.
 
-The extension uses Pi's documented extension loading and `before_provider_request` hook. The SDK and Codex adapter were
-reviewed to confirm that the hook runs on the request body before transport selection. This is API use with original
-extension code. The implementation leaves provider registration, OAuth, header assembly, and transport selection to Pi.
+The extension uses Pi's request transformation before transport selection and the raw `provider_stream_event` hook
+before response normalization on both Codex transports. Pi's `debug-provider` example demonstrates capturing stream
+events as custom session entries; this extension uses a `turn_end` custom entry for tier metadata only, not the raw
+stream or an OpenTelemetry exporter. The OpenAI reference specifies that the response tier can differ from the request
+and that `response.completed` carries the response object. This is API use with original code; no source was copied.
+Provider registration, OAuth, header assembly, and transport selection remain with Pi.
+
+[codex-responses-create]: https://developers.openai.com/api/reference/resources/responses/methods/create
+[codex-responses-events]: https://developers.openai.com/api/reference/resources/responses/streaming-events
 
 ## Upstream RPC integration test hardening and fixture isolation
 
