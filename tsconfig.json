@@ -24,6 +24,8 @@
   "exclude": [
     "node_modules",
     "patches",
+    // These extension packages type-check against their own pinned dependencies.
+    "extensions/gemini-web/**",
     "extensions/otel/**",
     "extensions/router/**/*.test.mjs",
     // Test-only helpers shared by those excluded router tests.

@@ -8,7 +8,7 @@
     "pi-overlay/*.test.mjs"
   ],
   "project": ["extensions/**/*.{ts,mjs}", "pi-overlay/*.{ts,mjs}"],
-  "ignore": ["extensions/otel/**"],
+  "ignore": ["extensions/gemini-web/**", "extensions/otel/**"],
   "ignoreUnresolved": ["^\\.{1,2}/.*\\.ts$"],
   "ignoreBinaries": ["patch", "shellcheck", "taskkill"],
   "ignoreDependencies": [

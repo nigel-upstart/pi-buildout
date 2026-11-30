@@ -56,6 +56,12 @@ only the version-checked runtime patch. **Installing an extension package does n
 license travels with its package. See the [manual release instructions](packages/README.md) for credentials, review
 checkpoints, and the exact publish commands. Nothing is published by the repository's quality workflow.
 
+### Optional: Gemini Web
+
+[`extensions/gemini-web`](extensions/gemini-web/README.md) is an experimental provider for accounts that can sign in to
+Gemini in a browser but don't have an API key. It uses Playwright and a dedicated profile, and has its own install and
+test commands. It is not part of the default installer or internal npm releases.
+
 ### Where the `/skills` patch comes from
 
 The patch is **generated, not hand-authored**. Reviewed TypeScript in [`pi-overlay`](pi-overlay) is the source of truth,

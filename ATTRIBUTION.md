@@ -1212,3 +1212,25 @@ decision, resolved command targets are not expanded a second time, and Windows h
 separator semantics. The latter behavior was checked against MIT-licensed Pi 1.5.2 `dist/utils/paths.js` at the already
 recorded `b4afdddf44e059c67ccf5097e5317d913521b470` release, <https://github.com/earendil-works/pi>; no Pi path-helper
 code was copied. CLI examples quote variable paths so shells preserve their portable spelling.
+
+## Gemini Web for Pi
+
+The opt-in extension in [`extensions/gemini-web`](extensions/gemini-web) is original code. Sources reviewed:
+
+- [HuggingBunny/gemini-web-agent](https://github.com/HuggingBunny/gemini-web-agent),
+  `25fcbebd7883361aac9af63b8829226f42681207` (MIT): persistent Playwright profile, interactive browser login followed by
+  headless use, composer and response selectors. No MCP server, polling heuristic, or code was copied.
+- [magpie-community/plugins, Gemini Web package](https://github.com/magpie-community/plugins/tree/main/packages/gemini-web),
+  `05a8729f2789de240888782b6d888c8f190a36ac` (MIT): account-specific model picker, replay of a text transcript per turn.
+  No DevTools cookie extraction, reverse-engineered web RPC, tool emulation, or compatibility server was adopted.
+- [HanaokaYuzu/Gemini-API](https://github.com/HanaokaYuzu/Gemini-API), `f14269ab3271f7d481191610195bd8c9ffee02e4`
+  (AGPL-3.0), and [xwteam/gemini2api](https://github.com/xwteam/gemini2api), `fc8936aa8b61eac8e07261782d3ca49c913ae8d1`
+  (PolyForm Noncommercial 1.0.0): considered but rejected for this managed login. None of their cookie handling,
+  protocol implementation, or proxy code was used.
+- [Gemini Model Switcher Buttons](https://greasyfork.org/en/scripts/564251-gemini-model-switcher-buttons/code), v2.4
+  (MIT), and [Gemini Model Switcher (Cmd+Ctrl)](https://gist.github.com/imakealol/a18d99b6ab2f27154d97ff206fe9a5e0),
+  v1.2 (no license stated): evidence for the web UI model button attributes only. No userscript logic was adopted.
+- [Playwright](https://github.com/microsoft/playwright), v1.65.1 (Apache-2.0), and
+  [Pi](https://github.com/earendil-works/pi), v1.7.0 (MIT): public browser and provider APIs, respectively. The
+  extension keeps the credentials in Chromium's on-host profile and registers its own Pi provider; no Pi runtime patch
+  or third-party source files were copied.

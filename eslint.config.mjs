@@ -17,6 +17,8 @@ export default tseslint.config(
       "node_modules/**",
       "coverage/**",
       "patches/**",
+      // These opt-in/separately installed packages are checked with their own dependencies.
+      "extensions/gemini-web/**",
       "extensions/otel/**",
       "packages/pi-*/dist/**",
       "pi-overlay/versions/**",
