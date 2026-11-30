@@ -1160,6 +1160,16 @@ properties are original code. We did not adopt XState's persisted snapshot forma
 handler queue, or make the telemetry ledger a state source. We did not copy fast-check examples or its implementation;
 the existing Node test runner remains in place.
 
+## Temporary Codex Fast extension
+
+- Source: `@earendil-works/pi-coding-agent@1.3.0` and `@earendil-works/pi-ai@1.3.0`
+- Canonical repository: <https://github.com/earendil-works/pi/tree/v1.3.0>
+- License declared by both packages: MIT
+
+The extension uses Pi's documented extension loading and `before_provider_request` hook. The SDK and Codex adapter were
+reviewed to confirm that the hook runs on the request body before transport selection. This is API use with original
+extension code. The implementation leaves provider registration, OAuth, header assembly, and transport selection to Pi.
+
 ## Upstream RPC integration test hardening and fixture isolation
 
 - Source: `zew1me/pi-buildout` commit `cd2ea61a5c73ee266821cfd292b36faca3b55a49` (`#85`)

@@ -7,6 +7,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/clear`                     | `/clear`: replace the current session and disclose project instructions, skills, and tools  | [`extensions/clear/README.md`](extensions/clear/README.md)                           |
 | `extensions/markdown-backlinks`        | Track `@file.ext` pointers found in Markdown and suggest reading them                       | [`extensions/markdown-backlinks/README.md`](extensions/markdown-backlinks/README.md) |
 | `extensions/effort`                    | `/effort`: select and persist thinking effort                                               | [`extensions/effort/README.md`](extensions/effort/README.md)                         |
+| `extensions/codex-fast`                | Opt in to priority for OpenAI Codex requests, including router selections                   | [Codex Fast](#codex-fast)                                                            |
 | `extensions/router`                    | Shadow-first, task-leased model and prompt-profile routing                                  | [`extensions/router/README.md`](extensions/router/README.md)                         |
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `extensions/otel`                      | Vendored OpenTelemetry fork: GenAI spans, metrics, and logs over OTLP (opt-out)             | [`extensions/otel/README.md`](extensions/otel/README.md)                             |
@@ -47,6 +48,21 @@ policy before installing.** To omit it from the local installer, use `--without-
 `PI_OTEL_DISABLED=1` or `otel.enabled=false`. Remove any published `npm:pi-otel` entry from Pi settings first to avoid
 duplicate Pi telemetry. See [`specs/otel-ownership-decision.md`](specs/otel-ownership-decision.md) and
 [`specs/otel-production-readiness.md`](specs/otel-production-readiness.md).
+
+### Codex Fast
+
+For the temporary promo through December 7, 2026, launch Pi from this checkout with:
+
+```bash
+pi --extension ./extensions/codex-fast/index.ts
+```
+
+This loads alongside your usual extensions. It requests `service_tier: "priority"` for every `openai-codex` model
+selected directly or by the router. The extension uses the existing provider and OAuth setup. Any routing headers in
+`models.json` are configured independently.
+
+The regular installer leaves Fast off. The extension has no automatic expiry. To stop requesting priority, exit the
+Fast-enabled session and launch Pi without the flag.
 
 ### Internal npm prereleases
 
