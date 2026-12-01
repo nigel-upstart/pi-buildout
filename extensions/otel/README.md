@@ -8,8 +8,7 @@ A vendored, `pi-buildout`-owned fork of [`pi-otel`](https://github.com/Nikiforov
 The fork is implemented, tested, CI-gated, and installed by default in the extension bundle and checkout installer.
 It is opt-out: `PI_OTEL_DISABLED=1` or `otel.enabled=false` disables export; `--without-otel` omits it from the checkout
 installer. **Its default profile exports full prompt/tool content to the staging collector**, so review it before
-installation. Remove the separately published `npm:pi-otel` package first: provider scoping lets another OTel SDK
-coexist, but two Pi lifecycle instrumentations would duplicate Pi telemetry.
+installation. Provider scoping lets a foreign OTel SDK own the global providers without disabling Pi telemetry.
 
 The ownership decision and rollback are in
 [`specs/otel-ownership-decision.md`](../../specs/otel-ownership-decision.md). Convention mappings, supported launch

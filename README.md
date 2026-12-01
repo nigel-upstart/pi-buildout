@@ -45,9 +45,8 @@ settings. Use `--skip-skill-loading-patch` to install only the extensions.
 The vendored OpenTelemetry extension now installs by default. It exports traces, metrics, and logs to the staging
 collector and captures full content unless overridden in Pi settings or the environment. **Review the data-capture
 policy before installing.** To omit it from the local installer, use `--without-otel`; for an installed extension set
-`PI_OTEL_DISABLED=1` or `otel.enabled=false`. Remove any published `npm:pi-otel` entry from Pi settings first to avoid
-duplicate Pi telemetry. See [`specs/otel-ownership-decision.md`](specs/otel-ownership-decision.md) and
-[`specs/otel-production-readiness.md`](specs/otel-production-readiness.md).
+`PI_OTEL_DISABLED=1` or `otel.enabled=false`. See [`specs/otel-ownership-decision.md`](specs/otel-ownership-decision.md)
+and [`specs/otel-production-readiness.md`](specs/otel-production-readiness.md).
 
 ### Codex Fast
 

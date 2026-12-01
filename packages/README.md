@@ -61,15 +61,15 @@ The packages can advance independently: increment `alpha.N` for each changed pac
 stable SemVer after validation. Always publish prereleases with `--tag alpha` so they do **not** become npm `latest`.
 CodeArtifact will not replace an already published name/version; increment before retrying a changed tarball. The
 standalone patch checks the exact installed Pi baseline, refuses unknown states, and never installs extensions. A user
-can instead run the checkout installer (`scripts/install-extensions.sh`) for both; the legacy `--with-otel` flag remains
-a no-op compatibility alias, and `--without-otel` opts out.
+can instead run the checkout installer (`scripts/install-extensions.sh`) for both; OTel is included by default and
+`--without-otel` opts out.
 
 ## Before publishing
 
 1. **Human checkpoint — data and licensing:** review the package's full-content OTel capture default and the staging
    collector (`https://corp-otel-staging-1.upstart.com`). Opt out with `PI_OTEL_DISABLED=1` or `otel.enabled=false`, or
-   override individual settings. Remove a separately installed `npm:pi-otel` first to prevent duplicate telemetry. The
-   vendored fork is Apache-2.0; its `LICENSE` and the root `ATTRIBUTION.md` are included. Do not remove those notices.
+   override individual settings. The vendored fork is Apache-2.0; its `LICENSE` and the root `ATTRIBUTION.md` are
+   included. Do not remove those notices.
 2. **Human checkpoint — package contents and names:** run `npm run check`, then
    `cd packages/pi-router-otel && npm pack --dry-run --json` (repeat for each other package). Review every file and
    confirm there are no secrets, tests, generated reports, or development dependencies in any archive. Run the OTel
