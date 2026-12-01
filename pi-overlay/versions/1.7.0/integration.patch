@@ -1,5 +1,5 @@
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..0914041 100644
+index 19d2bf2..29b7a8a 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -16,7 +16,7 @@ index 19d2bf2..0914041 100644
  
  Arguments after `/skill:name` are appended to the loaded instructions as a user request:
  
-@@ -56,14 +58,82 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
+@@ -56,14 +58,84 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
  
  ## Add it to Pi
  
@@ -95,12 +95,14 @@ index 19d2bf2..0914041 100644
 +
 +Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +
++If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
++
 +Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
 +
  ## Write portable frontmatter
  
  The Agent Skills specification defines these fields:
-@@ -86,7 +156,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
+@@ -86,7 +158,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
  
  ## Validate and share a skill
  
@@ -131,7 +133,7 @@ index b6f571a..b4109d7 100644
  	}
  
 diff --git a/src/core/resource-loader.ts b/src/core/resource-loader.ts
-index 632ceee..96a6b22 100644
+index 632ceee..a861f1d 100644
 --- a/src/core/resource-loader.ts
 +++ b/src/core/resource-loader.ts
 @@ -37,6 +37,7 @@ import type { PromptTemplate } from "./prompt-templates.ts";
@@ -158,7 +160,15 @@ index 632ceee..96a6b22 100644
  	private additionalPromptTemplatePaths: string[];
  	private additionalThemePaths: string[];
  	private extensionFactories: InlineExtension[];
-@@ -424,6 +427,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -388,6 +391,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private extensionsResult: LoadExtensionsResult;
+ 	private skills: Skill[];
+ 	private skillDiagnostics: ResourceDiagnostic[];
++	private activeSkillDiagnostics: ResourceDiagnostic[] = [];
+ 	private prompts: PromptTemplate[];
+ 	private promptDiagnostics: ResourceDiagnostic[];
+ 	private themes: Theme[];
+@@ -424,6 +428,7 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.packageManager.setProgressCallback(options.onPackageProgress);
  		this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
  		this.additionalSkillPaths = options.additionalSkillPaths ?? [];
@@ -166,7 +176,16 @@ index 632ceee..96a6b22 100644
  		this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
  		this.additionalThemePaths = options.additionalThemePaths ?? [];
  		this.noExtensions = options.noExtensions ?? false;
-@@ -636,12 +640,25 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -467,7 +472,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	}
+ 
+ 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
+-		return { skills: this.skills, diagnostics: this.skillDiagnostics };
++		return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+ 	}
+ 
+ 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
+@@ -636,12 +641,25 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
@@ -191,14 +210,23 @@ index 632ceee..96a6b22 100644
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
-+		this.skillDiagnostics.push(...activeSkills.diagnostics);
++		this.activeSkillDiagnostics = activeSkills.diagnostics;
  		for (const p of this.additionalSkillPaths) {
  			if (isLocalPath(p)) {
  				const resolved = this.resolveResourcePath(p);
 diff --git a/src/core/skill-management-core.ts b/src/core/skill-management-core.ts
-index 1617398..56d4e4d 100644
+index 1617398..046b70a 100644
 --- a/src/core/skill-management-core.ts
 +++ b/src/core/skill-management-core.ts
+@@ -327,7 +327,7 @@ function isTildePath(env: SkillEnvironment, value: string): boolean {
+ 
+ /** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file:` URL. */
+ function isAnchoredPath(env: SkillEnvironment, value: string): boolean {
+-  return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file:");
++  return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file://");
+ }
+ 
+ /** The checkout root for `cwd`; relative repository entries resolve against it. */
 @@ -556,6 +556,15 @@ export function getActiveSkillEntries(
    return entries;
  }
@@ -224,7 +252,7 @@ index 1617398..56d4e4d 100644
    /** Package resources already resolved by the resource loader for its current reload. */
    resolvedSkillResources?: readonly ResolvedSkillResource[];
    resolveResourcePath: (path: string) => string;
-@@ -862,7 +873,7 @@ export async function resolveActiveSkillPaths(
+@@ -862,10 +873,10 @@ export async function resolveActiveSkillPaths(
    const entryPath = (entry: ActiveSkillEntry): string | undefined => {
      const value = expandEnvironmentVariables(env, entry.source).value.trim();
      if (entry.scope === "repo" && !isAnchoredPath(env, value)) {
@@ -232,7 +260,11 @@ index 1617398..56d4e4d 100644
 +      if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
          diagnostics.push({
            type: "warning",
-           message: "Repository-relative active skill requires project trust",
+-          message: "Repository-relative active skill requires project trust",
++          message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
+           path: entry.source,
+         });
+         return undefined;
 @@ -883,10 +894,18 @@ export async function resolveActiveSkillPaths(
        else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
        continue;

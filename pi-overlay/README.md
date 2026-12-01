@@ -42,11 +42,11 @@ Measured against each clean package, edits to pre-existing upstream files:
 | Pre-existing upstream file                   | Through 1.6.0 | 1.7.0  |
 | -------------------------------------------- | ------------- | ------ |
 | `dist/core/project-trust.js`                 | 0             | 2      |
-| `dist/core/resource-loader.js`               | 16            | 19     |
+| `dist/core/resource-loader.js`               | 16            | 22     |
 | `dist/core/slash-commands.js`                | 1             | 1      |
 | `dist/main.js`                               | 5             | 22     |
 | `dist/modes/interactive/interactive-mode.js` | 26            | 24     |
-| **Total**                                    | **48**        | **68** |
+| **Total**                                    | **48**        | **71** |
 
 Through Pi 1.6.0, the shared `skill-management*.ts` modules compile to byte-identical runtime files. Pi 1.7.0 applies a
 version-local diff to the copied modules for startup trust discovery and invalid-path diagnostics without changing

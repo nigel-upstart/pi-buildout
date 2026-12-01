@@ -44,7 +44,7 @@ index f75fdca..c88bee5 100644
      }
      if (options.extensionsResult) {
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 379db9e..b75d5c5 100644
+index 379db9e..0146422 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
 @@ -12,6 +12,7 @@ import { findGitPaths } from "./footer-data-provider.js";
@@ -63,7 +63,15 @@ index 379db9e..b75d5c5 100644
      additionalPromptTemplatePaths;
      additionalThemePaths;
      extensionFactories;
-@@ -273,6 +275,7 @@ export class DefaultResourceLoader {
+@@ -238,6 +240,7 @@ export class DefaultResourceLoader {
+     extensionsResult;
+     skills;
+     skillDiagnostics;
++    activeSkillDiagnostics = [];
+     prompts;
+     promptDiagnostics;
+     themes;
+@@ -273,6 +276,7 @@ export class DefaultResourceLoader {
          this.packageManager.setProgressCallback(options.onPackageProgress);
          this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
          this.additionalSkillPaths = options.additionalSkillPaths ?? [];
@@ -71,7 +79,16 @@ index 379db9e..b75d5c5 100644
          this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
          this.additionalThemePaths = options.additionalThemePaths ?? [];
          this.noExtensions = options.noExtensions ?? false;
-@@ -438,11 +441,21 @@ export class DefaultResourceLoader {
+@@ -313,7 +317,7 @@ export class DefaultResourceLoader {
+         return this.extensionsResult;
+     }
+     getSkills() {
+-        return { skills: this.skills, diagnostics: this.skillDiagnostics };
++        return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+     }
+     getPrompts() {
+         return { prompts: this.prompts, diagnostics: this.promptDiagnostics };
+@@ -438,11 +442,21 @@ export class DefaultResourceLoader {
          }
          this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
          this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
@@ -92,13 +109,13 @@ index 379db9e..b75d5c5 100644
 +        const skillPaths = this.mergePaths([...cliEnabledSkills, ...activeSkills.paths], this.additionalSkillPaths);
          this.lastSkillPaths = skillPaths;
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
-+        this.skillDiagnostics.push(...activeSkills.diagnostics);
++        this.activeSkillDiagnostics = activeSkills.diagnostics;
          for (const p of this.additionalSkillPaths) {
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..0a0ec8b
+index 0000000..c47f14e
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,775 @@
@@ -301,7 +318,7 @@ index 0000000..0a0ec8b
 +}
 +/** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file:` URL. */
 +function isAnchoredPath(env, value) {
-+    return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file:");
++    return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file://");
 +}
 +/** The checkout root for `cwd`; relative repository entries resolve against it. */
 +function findRepoRoot(env, cwd) {
@@ -723,7 +740,7 @@ index 0000000..0a0ec8b
 +            if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
 +                diagnostics.push({
 +                    type: "warning",
-+                    message: "Repository-relative active skill requires project trust",
++                    message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
 +                    path: entry.source,
 +                });
 +                return undefined;
@@ -1153,7 +1170,7 @@ index 6d5d2e0..57a3142 100644
          if (this.session.isStreaming) {
              this.showWarning("Wait for the current response to finish before reloading.");
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..0914041 100644
+index 19d2bf2..29b7a8a 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -1170,7 +1187,7 @@ index 19d2bf2..0914041 100644
  
  Arguments after `/skill:name` are appended to the loaded instructions as a user request:
  
-@@ -56,14 +58,82 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
+@@ -56,14 +58,84 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
  
  ## Add it to Pi
  
@@ -1249,12 +1266,14 @@ index 19d2bf2..0914041 100644
 +
 +Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +
++If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
++
 +Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
 +
  ## Write portable frontmatter
  
  The Agent Skills specification defines these fields:
-@@ -86,7 +156,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
+@@ -86,7 +158,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
  
  ## Validate and share a skill
  

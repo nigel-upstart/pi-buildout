@@ -702,7 +702,9 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
 
     if (isAtLeast(version, "1.7.0")) {
       // A persisted bad file URL must not prevent an otherwise valid skill or RPC startup.
-      await writeJson(join(agentDir, "skills.json"), { enabled: ["file:///bad%ZZ", "fixture"] });
+      await writeJson(join(agentDir, "skills.json"), {
+        enabled: ["file:///bad%ZZ", pathToFileURL(join(skill, "SKILL.md")).href],
+      });
       assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
 
       // Repository activation follows the remote; a trust decision belongs to this checkout.
@@ -710,12 +712,18 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
       await runGit(cwd, ["init", "--quiet"]);
       await runGit(cwd, ["remote", "add", "origin", "https://example.com/pi-skills/fixture.git"]);
       await writeSkill(join(cwd, "tools", "repo"), "repo", "opted-in repository skill");
-      await writeJson(join(agentDir, "repo-skills.json"), {
-        "example.com:pi-skills/fixture": { enabled: ["tools/repo"] },
-      });
+      const enabled = ["tools/repo"];
+      const trustedSkills = ["skill:fixture", "skill:repo"];
+      if (process.platform !== "win32") {
+        // A literal file: prefix is a relative path, unlike an absolute file:// URL.
+        await writeSkill(join(cwd, "file:tools", "prefix-fixture"), "prefix-fixture", "literal file prefix");
+        enabled.push("file:tools/prefix-fixture");
+        trustedSkills.push("skill:prefix-fixture");
+      }
+      await writeJson(join(agentDir, "repo-skills.json"), { "example.com:pi-skills/fixture": { enabled } });
       assert.deepEqual(await rpcSkills([]), ["skill:fixture"], "no saved trust decision");
       await writeJson(join(agentDir, "trust.json"), { [await realpath(cwd)]: true });
-      assert.deepEqual(await rpcSkills([]), ["skill:fixture", "skill:repo"], "the checkout is explicitly trusted");
+      assert.deepEqual(await rpcSkills([]), trustedSkills, "the checkout is explicitly trusted");
       assert.deepEqual(await rpcSkills(["--no-skills"]), [], "opt-out still suppresses repo skills");
     }
   });
@@ -882,13 +890,30 @@ for (const version of patchVersions()) {
       await diagnosticsLoader.reload();
       const { diagnostics } = diagnosticsLoader.getSkills();
       if (isAtLeast(version, "1.7.0")) {
-        assert.ok(
-          diagnostics.some(
-            (d) =>
-              d.type === "warning" && d.message.startsWith("Active skill path is invalid:") && d.path === malformedPath,
-          ),
-          "a malformed file URL is reported without aborting the reload",
-        );
+        const hasMalformedWarning = () =>
+          diagnosticsLoader
+            .getSkills()
+            .diagnostics.some(
+              (d) =>
+                d.type === "warning" &&
+                d.message.startsWith("Active skill path is invalid:") &&
+                d.path === malformedPath,
+            );
+        assert.ok(hasMalformedWarning(), "a malformed file URL is reported without aborting the reload");
+        const extensionSkill = join(fixtureRoot, "extension-skill");
+        await writeSkill(extensionSkill, "extension-skill", "contributed by an extension");
+        diagnosticsLoader.extendResources({
+          skillPaths: [
+            {
+              path: extensionSkill,
+              metadata: { source: "extension:fixture", scope: "temporary", origin: "top-level" },
+            },
+          ],
+        });
+        assert.ok(hasMalformedWarning(), "extension skill discovery preserves persisted-entry warnings");
+        await writeJson(join(diagnosticsAgentDir, "skills.json"), { enabled: [] });
+        await diagnosticsLoader.reload();
+        assert.ok(!hasMalformedWarning(), "a full reload clears the warning once its source is removed");
       }
       assert.ok(
         diagnostics.some(
