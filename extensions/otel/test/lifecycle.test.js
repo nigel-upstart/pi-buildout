@@ -108,7 +108,7 @@ test("a failed LLM request marks its span and is logged exactly once", async () 
     "the first session must record pi.session.start",
   );
 
-  await fire("before_agent_start", { prompt: "do the thing" });
+  await fire("before_agent_start", { messageType: "user", prompt: "do the thing" });
   await fire("turn_start", { turnIndex: 0 });
   await fire("before_provider_request", { payload: { model: "claude-sonnet-4" } });
   await fire("message_end", {
@@ -219,4 +219,27 @@ test("a session that follows a shutdown records its own start", async () => {
     logs.some((l) => l.eventName === "pi.session.end"),
     "the prior session must still have recorded pi.session.end",
   );
+});
+
+test("a Pi 1.6.0 custom-message start opens an interaction without a user prompt", async () => {
+  // before_agent_start is a union in Pi 1.6.0: idle custom runs carry `message`, not `prompt`.
+  const first = received.length;
+  const active = [];
+  channels.set("pi-otel:trace-active", [...(channels.get("pi-otel:trace-active") ?? []), (p) => active.push(p)]);
+  await fire("session_start", {});
+  await fire("before_agent_start", {
+    messageType: "custom",
+    message: { role: "custom", customType: "router-continue", content: "resume", display: false },
+  });
+  assert.equal(active.length, 1, "a custom start must still open a traced interaction");
+  await fire("turn_start", { turnIndex: 0 });
+  await fire("turn_end", {});
+  await fire("agent_end", {});
+  await fire("session_shutdown", {});
+
+  const traces = Buffer.concat(
+    received.slice(first).filter((r) => r.url === "/v1/traces").map((r) => r.body),
+  ).toString("utf8");
+  assert.ok(traces.length > 0, "the custom-start interaction was not exported");
+  assert.doesNotMatch(traces, /pi\.user_prompt_length/, "a custom start has no user prompt to measure");
 });

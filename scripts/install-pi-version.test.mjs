@@ -80,8 +80,8 @@ test("installer rejects malformed versions and an explicit unrelated package", a
   );
 });
 
-test("router installation rejects Pi releases before 1.2.0 without changing installed extensions", async (context) => {
-  for (const version of ["1.0.1", "1.1.0", "1.2.0-rc.1"]) {
+test("extension installation rejects Pi releases before 1.6.0 without changing installed extensions", async (context) => {
+  for (const version of ["1.0.1", "1.1.0", "1.2.0", "1.3.0", "1.5.2", "1.6.0-rc.1"]) {
     const layout = await fixture(context, version);
     const installed = join(layout.agent, "extensions", "router", "index.ts");
     await mkdir(dirname(installed), { recursive: true });
@@ -89,7 +89,7 @@ test("router installation rejects Pi releases before 1.2.0 without changing inst
     for (const args of [[], ["--skip-skill-loading-patch"]]) {
       const result = run(layout, args);
       assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /installing extensions requires Pi >=1\.2\.0/u);
+      assert.match(result.stderr, /installing extensions requires Pi >=1\.6\.0/u);
       assert.equal(await readFile(installed, "utf8"), "old router\n");
     }
     const patchOnly = run(layout, ["--skip-extensions"]);

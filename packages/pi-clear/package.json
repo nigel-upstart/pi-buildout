@@ -23,6 +23,6 @@
     "prepublishOnly": "node ../../scripts/check-release-registry.mjs"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": ">=1.6.0 <2.0.0"
   }
 }

@@ -272,15 +272,15 @@ PI_VERSION=$(node -e '
   process.stdout.write(version);
 ' "$PI_PACKAGE_DIR/package.json")
 
-# The router requires the custom-run preparation and busy-start semantics introduced in Pi 1.2.0.
+# Every extension is built and tested against Pi 1.6.0, the minimum their package peer ranges declare.
 # Keep patch-only mode usable on older releases; fail before touching any installed extensions.
 if ((INSTALL_EXTENSIONS)); then
   # shellcheck disable=SC2016
   node -e '
     const version = process.argv[1];
     const match = /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?/.exec(version);
-    if (BigInt(match[1]) < 1n || (BigInt(match[1]) === 1n && (BigInt(match[2]) < 2n || (BigInt(match[2]) === 2n && BigInt(match[3]) === 0n && match[4])))) {
-      console.error(`Unsupported Pi version ${version}; installing extensions requires Pi >=1.2.0. Upgrade Pi before installing.`);
+    if (BigInt(match[1]) < 1n || (BigInt(match[1]) === 1n && (BigInt(match[2]) < 6n || (BigInt(match[2]) === 6n && BigInt(match[3]) === 0n && match[4])))) {
+      console.error(`Unsupported Pi version ${version}; installing extensions requires Pi >=1.6.0. Upgrade Pi before installing.`);
       process.exit(1);
     }
   ' "$PI_VERSION"
