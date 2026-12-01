@@ -127,6 +127,8 @@ The running pods were not inspected. The two measured rows come from that same i
 | Gateway OTLP/HTTP receiver | **20 MiB** per request body, counted after decompression. A larger request is rejected whole with HTTP 400 | Measured, plus `confighttp` v0.158.0 default (the gateway sets no `max_request_body_size`) |
 | Gateway OTLP/gRPC receiver (staging only) | **4 MiB** per message | grpc-go default (the gateway sets no `max_recv_msg_size_mib`) |
 | Gateway `filter/limits` | Drops spans with more than 128 attributes, by count, not size | `collector-config.yaml` |
+| Gateway `batch/traces` | Batches of 1,024 spans (at most 10,000), flushed every 10 s, merged across clients. This runs after the receiver, so the 20 MiB limit still applies to each client export | `collector-config.yaml` |
+| Gateway `memory_limiter` | Refuses data above 55% of the container memory limit (about 563 MiB of 1 GiB), and forces GC at 80%. Staging and prod are both 1 GiB at `68c6419`; #48 gave 2 GiB for prod, which is out of date | `collector-config.yaml`, staging-1 and prod Helm values |
 | S3 raw archive (`awss3/traces`) | Keeps the full value. Each batch holds up to 10,000 spans from all clients for 1 minute, in a 32 MiB byte-sized queue | `collector-config.yaml` |
 
 What this means for the cap:
@@ -147,10 +149,10 @@ What this means for the cap:
   | 256 KiB | 19 |
   | 1 MiB | 4 |
 
-  Compression does not help, because the limit applies after decompression. Over gRPC the limit is 4 MiB, so the
-  60 KiB default allows at most 17.
-- **Content goes only on spans.** Log records carry only short lifecycle messages, so Datadog's log-size limits do not
-  affect this setting.
+  Compression does not help, because the limit applies after decompression. The SDK does not retry a 400, so every span
+  in a rejected request is lost. Over gRPC the limit is 4 MiB, so the 60 KiB default allows at most 17.
+- **The cap applies only to span content attributes.** This setting does not clamp log record bodies, including bodies
+  that other extensions send through `pi-otel:log`. So Datadog's log-size limits do not bear on choosing it.
 
 A deployment that exports to a different collector, or one that needs full values in the S3 archive, can still raise
 `otel.maxAttributeBytes`. The content of every span exported in one 5-second batch, plus encoding overhead, needs to
