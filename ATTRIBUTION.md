@@ -801,10 +801,11 @@ router/OTel, and development pins remain unchanged; no source checkout or bundle
 The [integration patch](pi-overlay/versions/1.7.0/integration.patch) contains modified code and documentation from Pi
 1.7.0: loader, project trust resolver, command registration, CLI and TUI dispatch, and the skills guide. The port
 follows the previously attributed 1.6.0 patch structure and reuses this fork's overlay and CLI/RPC wrappers. Local
-adaptations register repository-relative entries with Pi's trust flow and isolate the session skill list. The generated
-npm runtime patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`. The port
-does not adopt Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier patch
-versions.
+adaptations register repository-relative entries with Pi's trust flow, prevent reload from silently persisting implicit
+trust for those entries, and isolate the session skill list and delayed `/skills` results from other sessions. The
+generated npm runtime patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`.
+The port does not adopt Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier
+patch versions.
 
 ## cross-spawn audit remediation
 
@@ -813,6 +814,15 @@ versions.
 
 The advisory identifies the fixed 7.x release line. The root development lockfile uses a dependency override to pick up
 the mitigation without changing the Pi version pins. No dependency source is copied or modified here.
+
+## ws audit remediation
+
+- Source: MIT-licensed `ws` 8.23.0, <https://github.com/websockets/ws>, revision
+  `d3872194f8f82e30732e6fbd89ea8cd4014b3474`
+- Reference: [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+
+The root development lockfile selects the patched 8.x release through a dependency override. No dependency code is
+copied or modified, and Pi's pinned versions are unchanged.
 
 ## Pi `/skills` TypeScript overlay
 
