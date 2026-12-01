@@ -88,6 +88,7 @@ function boot(cwd) {
   const channels = new Map();
   const commands = new Map();
   const notices = [];
+  const session = { file: "/tmp/sessions/sess-startup.jsonl" };
   const pi = {
     on: (event, handler) => handlers.set(event, handler),
     registerCommand: (name, spec) => commands.set(name, spec),
@@ -104,10 +105,11 @@ function boot(cwd) {
   const ctx = {
     cwd,
     ui: { notify: (msg, level) => notices.push({ msg, level }) },
-    sessionManager: { getSessionFile: () => "/tmp/sessions/sess-startup.jsonl" },
+    sessionManager: { getSessionFile: () => session.file },
   };
   return {
     notices,
+    session,
     fire: async (event, payload = {}) => {
       const handler = handlers.get(event);
       assert.ok(handler, `no handler registered for ${event}`);
@@ -355,28 +357,27 @@ for (const [label, signals, expected] of [
 test("/otel stop disables export at runtime, /otel start resumes it, status reports it", async () => {
   const rx = await startReceiver();
   closers.push(rx.close);
-  const app = boot(writeSettings({ endpoint: rx.endpoint, protocol: "http/protobuf" }));
+  // JSON so the resumed session's span attributes can be inspected.
+  const app = boot(writeSettings({ endpoint: rx.endpoint, protocol: "http/json" }));
+  const tracesAt = () => rx.received.filter((r) => r.url === "/v1/traces");
 
   await app.fire("session_start");
   await runTurn(app, "before stop");
 
   await app.emit("pi-otel:dashboard-stopped");
   assert.equal(getExportHealth().state, "stopped");
-  const tracesAtStop = rx.received.filter((r) => r.url === "/v1/traces").length;
+  const tracesAtStop = tracesAt().length;
   assert.ok(tracesAtStop > 0, "stopping flushes what was already recorded");
 
   await runTurn(app, "while stopped");
   // A session transition keeps the runtime stop in force.
   await app.fire("session_shutdown");
+  app.session.file = "/tmp/sessions/sess-after-clear.jsonl";
   await app.fire("session_start");
   assert.equal(getExportHealth().state, "stopped");
   await runTurn(app, "after transition");
   await sleep(300);
-  assert.equal(
-    rx.received.filter((r) => r.url === "/v1/traces").length,
-    tracesAtStop,
-    "nothing is exported while stopped",
-  );
+  assert.equal(tracesAt().length, tracesAtStop, "nothing is exported while stopped");
 
   app.notices.length = 0;
   await app.command("otel", "status");
@@ -391,8 +392,21 @@ test("/otel stop disables export at runtime, /otel start resumes it, status repo
 
   await runTurn(app, "after resume");
   await app.fire("session_shutdown");
-  assert.ok(
-    rx.received.filter((r) => r.url === "/v1/traces").length > tracesAtStop,
-    "export resumes after /otel start",
-  );
+  const resumed = tracesAt().slice(tracesAtStop);
+  assert.ok(resumed.length > 0, "export resumes after /otel start");
+
+  // The resumed session is labelled with the session that started while
+  // export was stopped, not the one before `/otel stop`.
+  const sessionIds = new Set();
+  for (const r of resumed) {
+    for (const rs of JSON.parse(r.body.toString()).resourceSpans ?? []) {
+      for (const ss of rs.scopeSpans ?? []) {
+        for (const span of ss.spans ?? []) {
+          const attr = span.attributes?.find((a) => a.key === "pi.session.id");
+          if (attr) sessionIds.add(attr.value.stringValue);
+        }
+      }
+    }
+  }
+  assert.deepEqual([...sessionIds], ["sess-after-clear"]);
 });

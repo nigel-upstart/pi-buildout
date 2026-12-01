@@ -182,12 +182,6 @@ export default function (pi: ExtensionAPI): void {
       tracker = null;
       return;
     }
-    if (exportStopped) {
-      tracker = null;
-      setExportState("stopped");
-      pi.events.emit("pi-otel:status", { state: "stopped" });
-      return;
-    }
     if (cfg.propagateToShell && cfg.signals.traces && !shellPropagationOn) {
       shellPropagationOn = true;
       registerShellPropagation(pi, ctx.cwd, () => tracker);
@@ -195,13 +189,20 @@ export default function (pi: ExtensionAPI): void {
     // Best-effort session id from the session manager. Cleared first: a session
     // transition reuses this process, so a retained id would label the new
     // session's telemetry with the previous session's identifier whenever no
-    // session file is available.
+    // session file is available. Refreshed even while export is stopped, so a
+    // later `/otel start` labels this session, not the one before the stop.
     sessionIdRef = undefined;
     try {
       const file = ctx.sessionManager?.getSessionFile?.();
       if (file) sessionIdRef = basename(file, ".jsonl");
     } catch {
       // ignore
+    }
+    if (exportStopped) {
+      tracker = null;
+      setExportState("stopped");
+      pi.events.emit("pi-otel:status", { state: "stopped" });
+      return;
     }
     // Wire unconditionally (#44). Upstream gated this on a one-shot 300 ms TCP
     // probe, so a collector that was briefly unreachable cost the whole
