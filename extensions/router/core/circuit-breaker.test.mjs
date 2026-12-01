@@ -198,6 +198,10 @@ describe("circuit breaker state machine", () => {
       [["open", "half_open", openedUntil]],
     );
     assert.deepEqual(advanceCircuits(advanced.store, openedUntil + 2 * MINUTE).transitions, []);
+    // Expiry is not new evidence: a success recorded before expiry by another process still wins the merge.
+    const closedElsewhere = recordCircuitSuccess(store, { ...endpoint, now: T0 + 30_000 }).store;
+    const merged = mergeCircuitStores(closedElsewhere, advanced.store, openedUntil + MINUTE);
+    assert.equal(merged.get("endpoint:openai-codex/gpt-6-sol").state, "closed");
   });
 });
 
@@ -232,6 +236,7 @@ describe("circuit breaker persistence", () => {
         { ...valid, state: "open", openedUntil: "soon" },
         { ...valid, consecutiveFailures: -1 },
         { ...valid, updatedAt: Number.NaN },
+        { ...valid, openedUntil: 1e20 },
         null,
       ],
     });

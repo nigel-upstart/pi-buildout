@@ -161,7 +161,8 @@ export function advanceCircuits(store: CircuitStore, now: number): CircuitUpdate
   for (const [key, record] of store) {
     if (record.state !== "open" || effectiveState(record, now) !== "half_open") continue;
     const at = record.openedUntil ?? now;
-    const halfOpen: CircuitRecord = { ...record, state: "half_open", updatedAt: at };
+    // Keep `updatedAt`: expiry is not new health evidence, so it must not outrank a later success when merged.
+    const halfOpen: CircuitRecord = { ...record, state: "half_open" };
     delete halfOpen.openedUntil;
     next.set(key, halfOpen);
     transitions.push(transitionOf(halfOpen, "open", at));
@@ -353,8 +354,15 @@ export function classifyAvailabilitySignal(input: {
 
 export const CIRCUIT_STORE_SCHEMA_VERSION = 1;
 
+/** Largest epoch-ms value `Date` can represent. */
+const MAX_DATE_MS = 8.64e15;
+
 function isFiniteNonnegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isEpochMs(value: unknown): value is number {
+  return isFiniteNonnegative(value) && value <= MAX_DATE_MS;
 }
 
 function parseRecord(value: unknown): CircuitRecord | undefined {
@@ -367,8 +375,8 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
   const state = raw.state;
   if (state !== "closed" && state !== "open" && state !== "half_open") return undefined;
   if (!isFiniteNonnegative(raw.consecutiveFailures) || !isFiniteNonnegative(raw.tripCount)) return undefined;
-  if (!isFiniteNonnegative(raw.updatedAt)) return undefined;
-  if (state === "open" && !isFiniteNonnegative(raw.openedUntil)) return undefined;
+  if (!isEpochMs(raw.updatedAt)) return undefined;
+  if (state === "open" && !isEpochMs(raw.openedUntil)) return undefined;
   const lastSignal = CIRCUIT_FAILURE_SIGNALS.find((signal) => signal === raw.lastSignal);
   return {
     scope,
