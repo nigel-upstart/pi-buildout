@@ -3,13 +3,18 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { countUpstreamEditedLines, patchedFileList } from "./build-pi-patch.mjs";
+import { minimumPatchVersion, patchDirectoryFor, patchVersions, repositoryRoot } from "./skills-patch-packages.mjs";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-for (const version of ["1.0.3", "1.0.4", "1.1.0", "1.3.0", "1.4.0", "1.5.0", "1.5.2", "1.6.0", "1.7.0"]) {
-  const manifest = JSON.parse(await readFile(join(root, `pi-overlay/versions/${version}/upstream.json`), "utf8"));
-  const patchDir = join(root, `patches/pi-${version}`);
+const versions = patchVersions();
+test(`pi ${minimumPatchVersion} is the oldest supported /skills patch`, () => {
+  assert.equal(versions[0], minimumPatchVersion);
+});
+
+for (const version of versions) {
+  const overlay = join(repositoryRoot, "pi-overlay", "versions", version);
+  const manifest = JSON.parse(await readFile(join(overlay, "upstream.json"), "utf8"));
+  const patchDir = patchDirectoryFor(version);
 
   test(`pi ${version} patch tracks only declared paths and pins the unchanged bundled loader`, async () => {
     const [patch, baseline, patched] = await Promise.all(
@@ -37,7 +42,7 @@ for (const version of ["1.0.3", "1.0.4", "1.1.0", "1.3.0", "1.4.0", "1.5.0", "1.
     assert.equal(checksum(baseline, loaderPath), createHash("sha256").update(loader).digest("hex"));
     for (const name of ["cli-runtime.js", "rpc-entry.js"]) {
       const path = `dist/bundle/${name}`;
-      const source = await readFile(join(root, `pi-overlay/versions/${version}/replacements`, path));
+      const source = await readFile(join(overlay, "replacements", path));
       assert.equal(createHash("sha256").update(source).digest("hex"), checksum(patched, path));
     }
   });

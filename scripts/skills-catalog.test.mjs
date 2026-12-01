@@ -112,7 +112,7 @@ async function copyPackage(packageRoot, target, patchDirectory, { patched = true
     cp(join(packageRoot, "docs"), join(target, "docs"), { recursive: true }),
     copyFile(join(packageRoot, "package.json"), join(target, "package.json")),
   ]);
-  // Pi 1.1.0 can hoist dependencies outside its own node_modules. Link the packages
+  // npm can hoist dependencies outside the Pi package's own node_modules. Link the packages
   // Node actually searches so a fixture outside this checkout has the same imports.
   const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   const resolver = createRequire(join(packageRoot, "package.json"));
@@ -652,7 +652,7 @@ function isAtLeast(version, minimum) {
   return sortVersions([version, minimum])[0] === minimum;
 }
 
-for (const version of patchVersions().filter((version) => isAtLeast(version, "1.6.0"))) {
+for (const version of patchVersions()) {
   test(`pi ${version}: the published RPC entrypoint lists only activated skill commands`, async (t) => {
     const { packageRoot, problem } = await findCleanPackage(version);
     if (packageRoot === undefined) {
@@ -872,8 +872,7 @@ async function probeHostProjectTrust(patchedPackage, { agentDir, cwd, home, prob
 }
 
 // Regressions for upstream fixes that cross the patched seams: saved project distrust, skill diagnostic labels,
-// and path identity between catalog names and explicit paths. Assertions about the fixed upstream behaviour run
-// only for the versions that carry the fix; older versioned patches keep their own upstream behaviour.
+// and path identity between catalog names and explicit paths.
 for (const version of patchVersions()) {
   const patchDirectory = patchDirectoryFor(version);
 
@@ -928,18 +927,16 @@ for (const version of patchVersions()) {
       const trustStore = new ProjectTrustStore(agentDir);
       trustStore.set(distrusted, false);
       const probeRoot = join(fixtureRoot, "probe");
-      if (isAtLeast(version, "1.5.0")) {
-        assert.equal(
-          await resolveProjectTrusted({ cwd: distrusted, trustStore, defaultProjectTrust: "always" }),
-          false,
-          "the skills CLI trust resolution honours a saved distrust decision",
-        );
-        assert.equal(
-          await probeHostProjectTrust(patchedPackage, { agentDir, cwd: distrusted, home, probeRoot }),
-          false,
-          "the patched host reports the saved distrust to extensions",
-        );
-      }
+      assert.equal(
+        await resolveProjectTrusted({ cwd: distrusted, trustStore, defaultProjectTrust: "always" }),
+        false,
+        "the skills CLI trust resolution honours a saved distrust decision",
+      );
+      assert.equal(
+        await probeHostProjectTrust(patchedPackage, { agentDir, cwd: distrusted, home, probeRoot }),
+        false,
+        "the patched host reports the saved distrust to extensions",
+      );
       assert.equal(
         await probeHostProjectTrust(patchedPackage, { agentDir, cwd: undecided, home, probeRoot }),
         true,
@@ -1045,10 +1042,8 @@ for (const version of patchVersions()) {
       const interactive = await readFile(join(patchedPackage, "dist/modes/interactive/interactive-mode.js"), "utf8");
       const patchText = await readFile(join(patchDirectory, "skills.patch"), "utf8");
       assert.doesNotMatch(patchText, /\[Skill (?:warnings|conflicts)\]/u, "the patch never rewrites the label");
-      if (isAtLeast(version, "1.5.0")) {
-        assert.match(interactive, /\[Skill warnings\]/u);
-        assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
-      }
+      assert.match(interactive, /\[Skill warnings\]/u);
+      assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
 
       // Pi 1.5.0 (#10488) folds path identity through getResourcePathKey. A skill activated by catalog name and
       // by an aliased path must still load once through the patched resolver and loader merge.

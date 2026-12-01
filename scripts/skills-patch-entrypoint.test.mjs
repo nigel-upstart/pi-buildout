@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+
+import { patchDirectoryFor, patchVersions } from "./skills-patch-packages.mjs";
 
 function patchedFileSource(patch, path) {
   const marker = `diff --git a/${path} b/${path}`;
@@ -32,14 +33,14 @@ function manifestChecksum(manifest, path) {
 }
 
 /**
- * From Pi 1.1.0, `dist/bundle/cli.js` enables Node's compile cache and then loads `dist/bundle/cli-runtime.js` through `createRequire(...)`, and only the latter holds the bundled runtime. The
- * patch therefore replaces `cli-runtime.js` and leaves upstream's `cli.js` alone, which keeps the compile cache
+ * `dist/bundle/cli.js` enables Node's compile cache and loads `dist/bundle/cli-runtime.js` through
+ * `createRequire(...)`. The patch replaces `cli-runtime.js` and leaves upstream's `cli.js` alone, keeping the compile cache
  * and relies on `require()` of an ES module graph. Both manifests pin that loader to its upstream bytes, so the
  * installer refuses a package whose loader differs; the stand-in below is checked against that same checksum, which
  * makes it byte-identical to the published loader rather than a lookalike.
  */
-for (const version of ["1.1.0", "1.3.0", "1.4.0", "1.5.0", "1.5.2", "1.6.0", "1.7.0"]) {
-  const patchDirectory = fileURLToPath(new URL(`../patches/pi-${version}/`, import.meta.url));
+for (const version of patchVersions()) {
+  const patchDirectory = patchDirectoryFor(version);
   test(`pi ${version} bundled CLI loader reaches the patched unbundled runtime through cli-runtime.js`, async (context) => {
     const [patch, baselineManifest, patchedManifest] = await Promise.all([
       readFile(join(patchDirectory, "skills.patch"), "utf8"),
