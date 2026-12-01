@@ -53,18 +53,23 @@ jobs:
       # one the development dependencies pin.
       - name: Regenerate every version's patch and compare against the committed artifacts
         run: npm run patches:check
-      - name: Install isolated Pi 1.6.0 runtime fixture
+      # 1.6.0 is the published package; 1.3.0 is the former development pin, whose real-package runtime tests
+      # no longer run in check.yml now that the development dependencies pin 1.6.0.
+      - name: Install isolated Pi 1.6.0 and 1.3.0 runtime fixtures
         run: |
-          npm install --prefix "$RUNNER_TEMP/pi-skills-test" --ignore-scripts --no-audit --no-fund \
-            --registry=https://registry.npmjs.org/ @earendil-works/pi-coding-agent@1.6.0
-          # The fixture finder requires a node_modules directory at the package root; npm may hoist all dependencies.
-          package="$RUNNER_TEMP/pi-skills-test/node_modules/@earendil-works/pi-coding-agent"
-          if [ ! -d "$package/node_modules" ]; then
-            ln -s "$RUNNER_TEMP/pi-skills-test/node_modules" "$package/node_modules"
-          fi
-      - name: Verify Pi 1.6.0 catalog, activation, CLI, and bundled entrypoints
-        env:
-          PI_SKILLS_TEST_PACKAGES: ${{ runner.temp }}/pi-skills-test/node_modules/@earendil-works/pi-coding-agent
-        run: >-
-          node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs
-          scripts/skills-patch-entrypoint.test.mjs
+          for version in 1.6.0 1.3.0; do
+            prefix="$RUNNER_TEMP/pi-skills-test-$version"
+            npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
+              --registry=https://registry.npmjs.org/ "@earendil-works/pi-coding-agent@$version"
+            # The fixture finder requires a node_modules directory at the package root; npm may hoist all dependencies.
+            package="$prefix/node_modules/@earendil-works/pi-coding-agent"
+            if [ ! -d "$package/node_modules" ]; then
+              ln -s "$prefix/node_modules" "$package/node_modules"
+            fi
+          done
+      - name: Verify Pi 1.6.0 and 1.3.0 catalog, activation, CLI, and bundled entrypoints
+        run: |
+          package=node_modules/@earendil-works/pi-coding-agent
+          export PI_SKILLS_TEST_PACKAGES="$RUNNER_TEMP/pi-skills-test-1.6.0/$package:$RUNNER_TEMP/pi-skills-test-1.3.0/$package"
+          node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs \
+            scripts/skills-patch-entrypoint.test.mjs

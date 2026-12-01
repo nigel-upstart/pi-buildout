@@ -161,6 +161,8 @@ test("a failed LLM request marks its span and is logged exactly once", async () 
     /provider exploded/,
     "the span status message must carry the provider error",
   );
+  // A Pi 1.6.0 user start still carries its prompt; the custom-start test below asserts the opposite.
+  assert.match(traces, /pi\.user_prompt_length/, "a user start must record its prompt length");
 
   // The duration metric must carry the error label, otherwise error rates read
   // zero in metric-based dashboards.
