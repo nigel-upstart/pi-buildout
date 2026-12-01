@@ -6182,6 +6182,34 @@ describe("routerExtension", () => {
       );
     });
 
+    it("closes a provider another process opened before this session's answered request", async () => {
+      const path = await circuitFile();
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => T0 });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      await writeFile(
+        path,
+        JSON.stringify({
+          schemaVersion: 1,
+          records: [
+            {
+              scope: "provider",
+              provider: "openai-codex",
+              state: "open",
+              consecutiveFailures: 1,
+              tripCount: 1,
+              openedUntil: T0 + 15 * 60_000,
+              updatedAt: T0 - 1_000,
+              lastSignal: "quota",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "stop" });
+      const [record] = await readCircuitFile(path);
+      assert.deepEqual([record.scope, record.state, record.updatedAt], ["provider", "closed", T0]);
+    });
+
     it("ignores quality failures and errors that carry no availability signal", async () => {
       const path = await circuitFile([
         {

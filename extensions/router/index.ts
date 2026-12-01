@@ -927,7 +927,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     return update;
   }
 
-  /** Best-effort: breaker persistence or its telemetry failing never disables routing. */
+  /**
+   * Breaker file persistence is best-effort and never disables routing. Transition telemetry shares the
+   * router's audit store, so its failure follows the same fail-safe-to-shadow policy as every other event.
+   */
   async function persistCircuitTransitions(ctx: ExtensionContext, update: CircuitUpdate | undefined): Promise<void> {
     if (!update) return;
     const generation = sessionGeneration;
@@ -952,6 +955,21 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     } catch {
       // Keep the in-memory view; it already protects this process.
     }
+  }
+
+  /**
+   * Re-applies an answered request after merging the file, so a circuit another process opened before
+   * this success (but after this session last read the file) is closed rather than left excluded.
+   */
+  async function reconcileCircuitSuccess(
+    ctx: ExtensionContext,
+    success: { provider: string; modelId: string; now: number },
+  ): Promise<void> {
+    await refreshCircuits();
+    const update = recordCircuitSuccess(circuits, success);
+    if (update.store === circuits) return;
+    circuits = update.store;
+    await persistCircuitTransitions(ctx, update);
   }
 
   /**
@@ -3660,6 +3678,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     const wallTimeMs = attemptStartedAt > 0 ? Date.now() - attemptStartedAt : 0;
     // Update availability health before any await, so the fallback below already sees a tripped circuit.
     const circuitTransitions = observeCircuitOutcome(last, isActiveAttempt, attemptedProvider, attemptedModel);
+    const circuitSuccess =
+      last?.stopReason === "stop" || last?.stopReason === "length" || last?.stopReason === "toolUse"
+        ? { provider: attemptedProvider, modelId: attemptedModel, now: clock() }
+        : undefined;
     const accumulatedCost = (accumulatedTaskCosts.get(active.taskId) ?? 0) + (isActiveAttempt ? cost : 0);
     if (isActiveAttempt) accumulatedTaskCosts.set(active.taskId, accumulatedCost);
     const accumulatedStartedAt =
@@ -3715,6 +3737,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       },
     );
     await persistCircuitTransitions(ctx, circuitTransitions);
+    if (circuitSuccess) await reconcileCircuitSuccess(ctx, circuitSuccess);
     const afterRecording: TaskLease | undefined = leaseOwner.state.active;
     if (afterRecording?.taskId !== active.taskId) {
       // The lease was replaced while the outcome was being recorded (for example, new input revoked a running

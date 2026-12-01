@@ -162,6 +162,13 @@ describe("circuit breaker state machine", () => {
     assert.equal(circuitVerdict(closed.store, "openai-codex", "gpt-6-sol", T0 + 1).usable, true);
   });
 
+  it("does not let a success close a failure recorded after it", () => {
+    const opened = fail(new Map(), "quota", T0 + 10);
+    const stale = recordCircuitSuccess(opened.store, { ...endpoint, now: T0 + 5 });
+    assert.deepEqual(stale.transitions, []);
+    assert.equal(circuitVerdict(stale.store, endpoint.provider, endpoint.modelId, T0 + 10).usable, false);
+  });
+
   it("returns the same store when a success changes nothing", () => {
     const store = new Map();
     assert.equal(recordCircuitSuccess(store, { ...endpoint, now: T0 }).store, store);

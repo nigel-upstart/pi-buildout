@@ -255,6 +255,8 @@ export function recordCircuitSuccess(
   for (const key of [endpointKey(input.provider, input.modelId), providerKey(input.provider)]) {
     const existing = next.get(key);
     if (!existing || (existing.state === "closed" && existing.consecutiveFailures === 0)) continue;
+    // A failure another process recorded after this success is newer evidence; keep it.
+    if (existing.updatedAt > input.now) continue;
     // Success on a still-open circuit only happens outside router selection; it is still evidence.
     const closed: CircuitRecord = {
       scope: existing.scope,
