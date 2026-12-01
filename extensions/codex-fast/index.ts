@@ -6,6 +6,7 @@ const provider = "openai-codex";
 const api = "openai-codex-responses";
 const requestedServiceTier = "priority";
 const routingHintHeader = "x-codex-routing-hint";
+const expiresAt = Date.parse("2026-12-08T00:00:00Z");
 const terminalEvents = new Set(["response.completed", "response.done", "response.incomplete"]);
 
 type Selection = { model: string; recorded: boolean };
@@ -30,10 +31,28 @@ function readTerminalTier(data: unknown): Sample["response"] {
 }
 
 export default function codexFast(pi: ExtensionAPI): void {
+  if (Date.now() >= expiresAt) return;
+
   let selection: Selection | undefined;
   let pending: Sample | undefined;
   let stopTrace: (() => void) | undefined;
+  let expired = false;
   const traceEnabled = process.env.PI_CODEX_FAST_TRACE === "1";
+
+  function cleanupTrace(): void {
+    stopTrace?.();
+    stopTrace = undefined;
+  }
+
+  function isActive(): boolean {
+    if (expired) return false;
+    if (Date.now() < expiresAt) return true;
+    expired = true;
+    selection = undefined;
+    pending = undefined;
+    cleanupTrace();
+    return false;
+  }
 
   function observeSelection(model: ExtensionContext["model"]): Selection | undefined {
     if (!isCodexModel(model)) selection = undefined;
@@ -42,12 +61,13 @@ export default function codexFast(pi: ExtensionAPI): void {
   }
 
   pi.on("session_start", (_event, ctx) => {
+    if (!isActive()) return;
     selection = undefined;
     pending = undefined;
     observeSelection(ctx.model);
     if (!traceEnabled || stopTrace) return;
     stopTrace = traceCodexTransport(routingHintHeader, (kind, actual) => {
-      if (!pending || pending.transport) return;
+      if (!isActive() || !pending || pending.transport) return;
       const expected = `model=${pending.selection.model};tier=${requestedServiceTier}`;
       pending.transport = {
         kind,
@@ -57,17 +77,14 @@ export default function codexFast(pi: ExtensionAPI): void {
     });
   });
 
-  pi.on("session_shutdown", () => {
-    stopTrace?.();
-    stopTrace = undefined;
-  });
+  pi.on("session_shutdown", cleanupTrace);
 
   pi.on("model_select", ({ model }) => {
-    observeSelection(model);
+    if (isActive()) observeSelection(model);
   });
 
   pi.on("before_provider_headers", ({ headers }, { model }) => {
-    if (!isCodexModel(model)) return;
+    if (!isActive() || !isCodexModel(model)) return;
 
     // Use one canonical key even when another configuration supplied a differently cased hint.
     for (const name of Object.keys(headers)) {
@@ -77,6 +94,7 @@ export default function codexFast(pi: ExtensionAPI): void {
   });
 
   pi.on("before_provider_request", ({ payload }, ctx) => {
+    if (!isActive()) return;
     const current = observeSelection(ctx.model);
     if (!current || !isRecord(payload) || payload.model !== current.model) return;
 
@@ -85,11 +103,13 @@ export default function codexFast(pi: ExtensionAPI): void {
   });
 
   pi.on("provider_stream_event", (event) => {
+    if (!isActive()) return;
     if (event.provider !== provider || event.api !== api || event.model !== pending?.selection.model) return;
     pending.response ??= readTerminalTier(event.data);
   });
 
   pi.on("turn_end", ({ message, entries }, ctx) => {
+    if (!isActive()) return;
     const sample = pending;
     pending = undefined;
     if (!sample || message.role !== "assistant") return;

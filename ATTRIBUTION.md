@@ -1178,6 +1178,8 @@ demonstrates capturing stream events as custom session entries; this extension u
 metadata only, not the raw stream or an OpenTelemetry exporter. The OpenAI reference specifies that the response tier
 can differ from the request and that `response.completed` carries the response object. This is API use with original
 code; no source was copied. Provider registration, OAuth, core header assembly, and transport selection remain with Pi.
+The expiry also disables transport tracing for retained constructors; Pi's provider can cache a WebSocket constructor.
+Connection lifetime and reuse remain unchanged.
 
 [codex-responses-create]: https://developers.openai.com/api/reference/resources/responses/methods/create
 [codex-responses-events]: https://developers.openai.com/api/reference/resources/responses/streaming-events
