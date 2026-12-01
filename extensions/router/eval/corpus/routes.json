@@ -270,6 +270,32 @@
     }
   },
   {
+    "id": "trace-env-fact-zero-tool-001",
+    "source": "anonymized_pi_trace_2026-09-22T21:56Z",
+    "prompt": "what is my cwd?",
+    "featureOverrides": {
+      "intent": "answer",
+      "workflowType": "noncoding_tool_workflow",
+      "actionMode": "information_only",
+      "horizon": "one_response",
+      "toolDependence": "none",
+      "contextShape": "short",
+      "risk": "low",
+      "ambiguity": "low",
+      "confidence": 1,
+      "expectedAgentTurns": 1,
+      "expectedFilesRead": 0,
+      "expectedFilesChanged": 0,
+      "expectedToolOutputTokens": 0
+    },
+    "expected": {
+      "archetype": "fast_classification",
+      "primaryModel": "gpt-6-luna",
+      "primaryEffort": "medium",
+      "fallbackModel": "gpt-6-luna"
+    }
+  },
+  {
     "id": "trace-doc-binding-001",
     "source": "anonymized_pi_trace_2026-07-17T07:13Z",
     "prompt": "Bind the router documentation to this repository, incorporate the needed local references, and commit the change.",
