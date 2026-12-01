@@ -804,6 +804,14 @@ attributed 1.6.0 patch structure and reuses this fork's shared overlay and CLI/R
 patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`. The port does not adopt
 Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier patch versions.
 
+## cross-spawn audit remediation
+
+- Source: MIT-licensed `cross-spawn` 7.1.2, <https://github.com/moxystudio/node-cross-spawn>
+- Reference: [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+
+The advisory identifies the fixed 7.x release line. The root development lockfile uses a dependency override to pick up
+the mitigation without changing the Pi version pins. No dependency source is copied or modified here.
+
 ## Pi `/skills` TypeScript overlay
 
 - Source: `@earendil-works/pi-coding-agent@0.85.1`, `@earendil-works/pi-coding-agent@0.87.1`,
