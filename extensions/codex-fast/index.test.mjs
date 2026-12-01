@@ -18,6 +18,7 @@ const codex = "openai-codex";
 const modelId = "fixture";
 const entryType = "codex-fast-service-tier";
 const baseUrl = "https://chatgpt.com";
+const cutoff = Date.parse("2026-12-08T00:00:00Z");
 
 /** @param {string | undefined} tier @param {string} type */
 function streamResponse(tier, type) {
@@ -40,7 +41,9 @@ function sample(reportedServiceTier, model = modelId) {
   };
 }
 
-test("real Pi sends Fast body and routing hints, and records one sample per selection", async (t) => {
+test("real Pi sends Fast hints and samples per selection only before the cutoff", async (t) => {
+  let now = cutoff - 60_000;
+  t.mock.method(Date, "now", () => now);
   const previousTrace = process.env.PI_CODEX_FAST_TRACE;
   process.env.PI_CODEX_FAST_TRACE = "1";
   t.after(() => {
@@ -112,7 +115,7 @@ test("real Pi sends Fast body and routing hints, and records one sample per sele
     const tier = ["default", "priority", "default", undefined, "priority"][requestedTiers.length - 1];
     return streamResponse(tier, requestedTiers.length === 5 ? "response.done" : "response.completed");
   };
-  t.mock.method(globalThis, "fetch", mockFetch);
+  const originalFetch = t.mock.method(globalThis, "fetch", mockFetch);
   const manager = SessionManager.create(cwd, join(cwd, "sessions"));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
   settingsManager.setTransport("sse");
@@ -174,6 +177,60 @@ test("real Pi sends Fast body and routing hints, and records one sample per sele
     `Codex Fast transport (fixture): http: ${hint}`,
     "Codex Fast transport (fixture-next): http: model=fixture-next;tier=priority",
   ]);
+
+  // A running session must stop modifying independently configured headers and stop sampling.
+  now = cutoff;
+  await session.setModel(fastModel);
+  assert.equal(globalThis.fetch, originalFetch, "expiry restores the original transport");
+  await prompt();
+  assert.equal(requestedTiers.at(-1), undefined);
+  assert.equal(routingHints.at(-1), "model=stale;tier=default");
+  assert.deepEqual(await samples(), [sample("default"), sample(null), sample("priority", nextModel.id)]);
+  assert.equal(notifications.length, 3);
+});
+
+test("loading at or after the cutoff registers no handlers", (t) => {
+  const now = t.mock.method(Date, "now", () => cutoff);
+  const on = t.mock.fn();
+  const pi = /** @type {import('@earendil-works/pi-coding-agent').ExtensionAPI} */ (/** @type {unknown} */ ({ on }));
+  codexFast(pi);
+  now.mock.mockImplementation(() => cutoff + 1);
+  codexFast(pi);
+  assert.equal(on.mock.callCount(), 0);
+});
+
+test("expiry restores both transports even while the session is idle", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: cutoff - 10 });
+  const previousTrace = process.env.PI_CODEX_FAST_TRACE;
+  process.env.PI_CODEX_FAST_TRACE = "1";
+  const originalFetch = globalThis.fetch;
+  const originalSocket = globalThis.WebSocket;
+  /** @type {Map<string, () => void>} */
+  const handlers = new Map();
+  const pi = /** @type {import('@earendil-works/pi-coding-agent').ExtensionAPI} */ (
+    /** @type {unknown} */ ({
+      /** @param {string} event @param {() => void} handler */
+      on(event, handler) {
+        handlers.set(event, handler);
+      },
+    })
+  );
+  try {
+    codexFast(pi);
+    const start = /** @type {((event: object, ctx: object) => void) | undefined} */ (handlers.get("session_start"));
+    assert.ok(start);
+    start({}, {});
+    t.mock.timers.tick(9);
+    assert.notEqual(globalThis.fetch, originalFetch);
+    assert.notEqual(globalThis.WebSocket, originalSocket);
+    t.mock.timers.tick(1);
+    assert.equal(globalThis.fetch, originalFetch);
+    assert.equal(globalThis.WebSocket, originalSocket);
+  } finally {
+    handlers.get("session_shutdown")?.();
+    if (previousTrace === undefined) delete process.env.PI_CODEX_FAST_TRACE;
+    else process.env.PI_CODEX_FAST_TRACE = previousTrace;
+  }
 });
 
 test("WebSocket handshake trace sees the hint, ignores other endpoints, and restores the constructor", (t) => {
