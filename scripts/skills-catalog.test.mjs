@@ -671,7 +671,7 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
     await writeSkill(skill, "fixture", "listed only when activated");
     await writeOfflineModel(agentDir);
 
-    async function rpcSkills(args, expectedWarning) {
+    async function rpcSkills(args) {
       const { code, stdout, stderr } = await runPatchedCli(
         patchedPackage,
         ["--no-session", "--model", offlineModel, ...args],
@@ -684,7 +684,6 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
         },
       );
       assert.equal(code, 0, stderr);
-      if (expectedWarning) assert.match(stderr, expectedWarning);
       const response = stdout
         .trim()
         .split("\n")
@@ -704,7 +703,7 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
     if (isAtLeast(version, "1.7.0")) {
       // A persisted bad file URL must not prevent an otherwise valid skill or RPC startup.
       await writeJson(join(agentDir, "skills.json"), { enabled: ["file:///bad%ZZ", "fixture"] });
-      assert.deepEqual(await rpcSkills([], /Active skill path is invalid/u), ["skill:fixture"]);
+      assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
 
       // Repository activation follows the remote; a trust decision belongs to this checkout.
       // `tools/` here is deliberately outside Pi's ordinary trust-requiring resource directories.
@@ -865,8 +864,15 @@ for (const version of patchVersions()) {
         writeSkill(duplicateB, "duplicate", "second duplicate"),
         writeSkill(invalid, "Bad_Name", "invalid name fixture"),
       ]);
+      const malformedPath = "file:///bad%ZZ";
       await writeJson(join(diagnosticsAgentDir, "skills.json"), {
-        enabled: ["missing-skill", duplicateA, duplicateB, invalid],
+        enabled: [
+          ...(isAtLeast(version, "1.7.0") ? [malformedPath] : []),
+          "missing-skill",
+          duplicateA,
+          duplicateB,
+          invalid,
+        ],
       });
       const diagnosticsLoader = new DefaultResourceLoader({
         cwd: undecided,
@@ -875,6 +881,15 @@ for (const version of patchVersions()) {
       });
       await diagnosticsLoader.reload();
       const { diagnostics } = diagnosticsLoader.getSkills();
+      if (isAtLeast(version, "1.7.0")) {
+        assert.ok(
+          diagnostics.some(
+            (d) =>
+              d.type === "warning" && d.message.startsWith("Active skill path is invalid:") && d.path === malformedPath,
+          ),
+          "a malformed file URL is reported without aborting the reload",
+        );
+      }
       assert.ok(
         diagnostics.some(
           (d) =>

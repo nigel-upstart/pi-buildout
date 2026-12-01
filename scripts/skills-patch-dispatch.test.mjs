@@ -90,7 +90,10 @@ for (const version of patchVersions()) {
 
   test(`pi ${version}: the one-shot CLI delegates pi skills to the shared module`, () => {
     const added = addedLinesFor(patchText, "dist/main.js");
-    assert.match(added, /import \{ handleSkillsCli \} from "\.\/core\/skill-management\.js"/u);
+    assert.match(
+      added,
+      /import \{ handleSkillsCli(?:, hasRepositoryRelativeSkills)? \} from "\.\/core\/skill-management\.js"/u,
+    );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
     if (version === "1.7.0") {
