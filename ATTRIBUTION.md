@@ -1289,3 +1289,33 @@ decision, resolved command targets are not expanded a second time, and Windows h
 separator semantics. The latter behavior was checked against MIT-licensed Pi 1.5.2 `dist/utils/paths.js` at the already
 recorded `b4afdddf44e059c67ccf5097e5317d913521b470` release, <https://github.com/earendil-works/pi>; no Pi path-helper
 code was copied. CLI examples quote variable paths so shells preserve their portable spelling.
+
+## Pi 1.6.0 extension baseline
+
+- Sources: published `@earendil-works/pi-coding-agent`, `pi-ai`, `pi-agent-core`, and `pi-tui` `1.6.0` (tag `v1.6.0`,
+  commit `faac585884ae2c013a6b1400f3e9e77f10b34bac`), <https://github.com/earendil-works/pi>, declared license MIT; the
+  published `pi-coding-agent` `1.3.0` tarball for comparison
+- Upstream evidence reviewed: `zew1me/pi-buildout` (MIT, <https://github.com/zew1me/pi-buildout>) PR
+  [#102](https://github.com/zew1me/pi-buildout/pull/102) at head `d9d7b6ea6eb0f8de9ec7159fcf9febffb288e8cb` (open, not
+  merged), PR [#93](https://github.com/zew1me/pi-buildout/pull/93) (merged; already synced at `18417b62`), and PR
+  [#99](https://github.com/zew1me/pi-buildout/pull/99) (merged as `8250d571f6346e6ee2788ea0ffd2c1a452d30cd1`, after the
+  last sync point)
+
+Conceptual inspection only; no upstream code was copied. The released 1.6.0 declarations established the changes this
+baseline adapts to: `BeforeAgentStartEvent` is a `messageType` union whose custom variant carries `message` and no
+`prompt` (the vendored OTel handler now reads `prompt` only from user starts); `pi-ai`'s `StringEnum` returns a
+`pi-schema` `Schema` rather than a TypeBox schema (subagents now builds the same `{ type: "string", enum }` shape with
+TypeBox, as the router already did); `ThinkingLevelMap` types omitted levels as `undefined`; `pi-tui`'s
+`Component.render` returns `readonly string[]`; `pi-ai/compat` no longer re-exports `Type`; and the extension loader
+aliases `typebox` to Pi's own `1.3.27`, which the development pin now matches. `AgentSession`'s model-switch effort rule
+was compared between 1.3.0 and 1.6.0 and is unchanged; a new contract test pins it against the real host. The 1.6.0
+`amazon-bedrock` registry prices the regional Haiku 4.5 profiles at 1.1/5.5 and the global profile at 1/5; the router's
+reference-mix analysis now records the global profile and separately pins the regional premium.
+
+From #102, only its Pi contract canary assertions were read, to confirm that the virtual-model and classifier surfaces
+it depends on (`registerVirtualModel`, `ModelRouteReason`, `ModelRegistry.classify` and `findOfType`, and
+`after_provider_response`) exist in the released 1.6.0 declarations. Its `router/auto` virtual model, classifier chain,
+decision core, quota handling, `@zew1me/pi-router` package, and release-tooling changes were not adopted, and this
+baseline does not depend on any of them. #93's Pi 1.6.0 `/skills` patch is already recorded above. #99's published-patch
+smoke tests target the skills patch rather than the extensions and were not ported here; they remain for the next
+upstream sync.

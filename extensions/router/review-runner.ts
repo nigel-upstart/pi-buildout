@@ -68,7 +68,7 @@ function emptyResources(systemPrompt: string): ResourceLoader {
   };
 }
 
-/** Deliberately guarded private-field dependency accepted by the operator for Pi 1.3.0. */
+/** Deliberately guarded private-field dependency accepted by the operator; pi-contract.test.mjs verifies it on Pi 1.6.0. */
 function parentRuntime(registry: ExtensionContext["modelRegistry"]): ModelRuntime | undefined {
   const candidate: unknown = Reflect.get(registry, "runtime");
   return candidate instanceof ModelRuntime ? candidate : undefined;

@@ -20,7 +20,7 @@
     "test": "npm run build && node --test test/*.test.js"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": ">=1.6.0 <2.0.0"
   },
   "dependencies": {
     "@opentelemetry/api": "1.9.1",
@@ -42,7 +42,7 @@
     "@opentelemetry/semantic-conventions": "1.43.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.1.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0"
   }
