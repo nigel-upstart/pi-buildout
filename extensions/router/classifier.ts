@@ -1,5 +1,11 @@
 import { deriveArchetype } from "./core/archetype.ts";
 import type { ArchetypeDecision } from "./core/archetype.ts";
+import { ClassifierCandidatesError, classifierFailureOf } from "./core/classifier-failure.ts";
+import type {
+  ClassifierCandidateOutcome,
+  ClassifierFailureCategory,
+  HttpStatusClass,
+} from "./core/classifier-failure.ts";
 import { conservativeFeatures, TaskFeaturesSchema, validateTaskFeatures } from "./core/features.ts";
 import type { TaskFeatures } from "./core/features.ts";
 import type { ModelVendor } from "./core/profiles.ts";
@@ -30,6 +36,8 @@ type ClassifierTransportResult = {
     cacheWrite: number;
     cost: number;
   };
+  /** Every endpoint tried for this attempt, ending with the one that answered. */
+  candidates?: ClassifierCandidateOutcome[];
 };
 
 export type ClassifierTransport = (request: ClassifierRequest) => Promise<ClassifierTransportResult>;
@@ -48,11 +56,16 @@ export type ClassifierAttempt = {
   latencyMs?: number;
   errors: string[];
   usage?: ClassifierTransportResult["usage"];
+  /** Bounded reason this attempt produced no valid result; absent on valid attempts. */
+  errorCategory?: ClassifierFailureCategory;
+  httpStatusClass?: HttpStatusClass;
+  candidates?: ClassifierCandidateOutcome[];
 };
 
 /**
  * Privacy-safe lifecycle metadata for one schema-validation attempt. Free-form transport and
- * validation errors deliberately never cross this observer boundary.
+ * validation errors deliberately never cross this observer boundary: failures cross it only as
+ * closed-set categories, HTTP status classes, endpoint identifiers, and latencies.
  */
 export type ClassifierAttemptObservation =
   | { stage: "primary" | "secondary"; try: number; state: "started" }
@@ -64,6 +77,9 @@ export type ClassifierAttemptObservation =
       provider?: string;
       modelId?: string;
       latencyMs?: number;
+      errorCategory?: ClassifierFailureCategory;
+      httpStatusClass?: HttpStatusClass;
+      candidates?: ClassifierCandidateOutcome[];
     };
 
 export type ClassificationResult = {
@@ -191,6 +207,10 @@ async function runStage(
       const response = await transport(buildClassifierRequest(stage, prompt, synopsis, signal));
       signal?.throwIfAborted();
       const validation = validateTaskFeatures(response.arguments);
+      const diagnostics = {
+        ...(validation.success ? {} : { errorCategory: "schema_invalid" as const }),
+        ...(response.candidates ? { candidates: response.candidates } : {}),
+      };
       attempts.push({
         stage,
         try: attempt,
@@ -201,6 +221,7 @@ async function runStage(
         latencyMs: response.latencyMs,
         errors: validation.errors,
         ...(response.usage ? { usage: response.usage } : {}),
+        ...diagnostics,
       });
       observeAttempt(onAttempt, {
         stage,
@@ -210,6 +231,7 @@ async function runStage(
         provider: response.provider,
         modelId: response.modelId,
         latencyMs: response.latencyMs,
+        ...diagnostics,
       });
       if (validation.success) return { features: validation.value, vendor: response.vendor };
     } catch (error) {
@@ -217,13 +239,20 @@ async function runStage(
         observeAttempt(onAttempt, { stage, try: attempt, state: "completed", outcome: "cancelled" });
         throw error;
       }
+      const failure = classifierFailureOf(error);
+      const diagnostics = {
+        errorCategory: failure.category,
+        ...(failure.httpStatusClass ? { httpStatusClass: failure.httpStatusClass } : {}),
+        ...(error instanceof ClassifierCandidatesError ? { candidates: [...error.candidates] } : {}),
+      };
       attempts.push({
         stage,
         try: attempt,
         valid: false,
         errors: [error instanceof Error ? error.message : String(error)],
+        ...diagnostics,
       });
-      observeAttempt(onAttempt, { stage, try: attempt, state: "completed", outcome: "error" });
+      observeAttempt(onAttempt, { stage, try: attempt, state: "completed", outcome: "error", ...diagnostics });
     }
   }
   return {};

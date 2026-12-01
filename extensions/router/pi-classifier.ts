@@ -16,6 +16,13 @@ import type {
 } from "./classifier.ts";
 import { calculateEndpointEffectiveCost, compareEndpointEffectiveCost } from "./core/endpoint-cost.ts";
 import type { EndpointEffectiveCostComparable } from "./core/endpoint-cost.ts";
+import {
+  categorizeProviderFailure,
+  ClassifierCandidatesError,
+  ClassifierEndpointError,
+  classifierFailureOf,
+} from "./core/classifier-failure.ts";
+import type { ClassifierCandidateOutcome } from "./core/classifier-failure.ts";
 import { TaskFeaturesSchema } from "./core/features.ts";
 import { healthVerdict } from "./core/health.ts";
 import type { ModelVendor } from "./core/profiles.ts";
@@ -208,18 +215,34 @@ export function transportFromCandidates(
 ): ClassifierTransport {
   return async (request) => {
     if (candidates.length === 0) {
-      throw new Error(`No configured ${request.stage} classifier from the required vendor`);
+      throw new ClassifierCandidatesError(`No configured ${request.stage} classifier from the required vendor`, []);
     }
+    // `failures` keeps the provider text for in-process warnings only. `outcomes` is the bounded,
+    // text-free record that telemetry may persist.
     const failures: string[] = [];
+    const outcomes: ClassifierCandidateOutcome[] = [];
     for (const candidate of candidates) {
+      const started = performance.now();
+      const identity = { provider: candidate.model.provider, modelId: candidate.model.id };
       try {
-        return await call(candidate, request);
+        const result = await call(candidate, request);
+        outcomes.push({ ...identity, outcome: "success", latencyMs: Math.round(performance.now() - started) });
+        return { ...result, candidates: outcomes };
       } catch (error) {
         if (request.signal?.aborted || isClassifierCancellationError(error)) throw error;
+        outcomes.push({
+          ...identity,
+          outcome: "failure",
+          ...classifierFailureOf(error),
+          latencyMs: Math.round(performance.now() - started),
+        });
         failures.push(`${candidateLabel(candidate)}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    throw new Error(`All ${request.stage} classifier candidates failed: ${failures.join(" | ")}`);
+    throw new ClassifierCandidatesError(
+      `All ${request.stage} classifier candidates failed: ${failures.join(" | ")}`,
+      outcomes,
+    );
   };
 }
 
@@ -230,15 +253,30 @@ async function callClassifierModel(
   tool: Tool = CLASSIFIER_TOOL,
 ): Promise<ClassifierTransportResult> {
   const model = ctx.modelRegistry.find(candidate.model.provider, candidate.model.id);
-  if (!model) throw new Error(`Classifier endpoint disappeared from registry: ${candidateLabel(candidate)}`);
+  if (!model) {
+    throw new ClassifierEndpointError(`Classifier endpoint disappeared from registry: ${candidateLabel(candidate)}`, {
+      category: "endpoint_unavailable",
+    });
+  }
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok) throw new Error(auth.error);
+  if (!auth.ok) throw new ClassifierEndpointError(auth.error, { category: "auth" });
   // `ok: true` is the registry's statement that the request can be authenticated. Providers such as
   // Amazon Bedrock authenticate through an ambient credential chain and legitimately resolve no API
   // key, so requiring one here rejected every Bedrock endpoint before any request was made. This
   // mirrors the agent session's own request path, which also applies a resolved base URL override.
   const requestModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
   const started = performance.now();
+  // Structured signals for the bounded failure category. The last HTTP status wins because the
+  // provider may retry, and a payload rejection means the endpoint's API cannot force a tool call.
+  let httpStatus: number | undefined;
+  let payloadRejected = false;
+  const failure = (message: string) =>
+    new ClassifierEndpointError(
+      message,
+      payloadRejected
+        ? { category: "unsupported_api" }
+        : categorizeProviderFailure({ ...(httpStatus === undefined ? {} : { status: httpStatus }), message }),
+    );
   const response = await completeSimple(
     requestModel,
     {
@@ -260,22 +298,44 @@ async function callClassifierModel(
       maxTokens: 4_096,
       maxRetries: 1,
       reasoning: CLASSIFIER_EFFORT,
-      onPayload: (payload) => requireToolCall(payload, model.api, tool.name, candidate.model.id),
+      onPayload: (payload) => {
+        try {
+          return requireToolCall(payload, model.api, tool.name, candidate.model.id);
+        } catch (error) {
+          payloadRejected = true;
+          throw error;
+        }
+      },
+      onResponse: (providerResponse) => {
+        httpStatus = providerResponse.status;
+      },
     },
-  );
+  ).catch((error: unknown) => {
+    if (isClassifierCancellationError(error)) throw error;
+    throw failure(error instanceof Error ? error.message : String(error));
+  });
   if (response.stopReason === "aborted") {
     const error = new Error(response.errorMessage ?? "Classifier stopped with aborted");
     error.name = "AbortError";
     throw error;
   }
   if (response.stopReason === "error") {
-    throw new Error(response.errorMessage ?? "Classifier stopped with error");
+    throw failure(response.errorMessage ?? "Classifier stopped with error");
   }
   const toolCall = response.content.find((content) => content.type === "toolCall" && content.name === tool.name);
   if (toolCall?.type !== "toolCall") {
-    throw new Error(`Classifier did not return the required ${tool.name} tool call`);
+    throw new ClassifierEndpointError(`Classifier did not return the required ${tool.name} tool call`, {
+      category: "no_tool_call",
+    });
   }
-  const validatedArguments: unknown = validateToolArguments(tool, toolCall);
+  let validatedArguments: unknown;
+  try {
+    validatedArguments = validateToolArguments(tool, toolCall);
+  } catch (error) {
+    throw new ClassifierEndpointError(error instanceof Error ? error.message : String(error), {
+      category: "schema_invalid",
+    });
+  }
   return {
     arguments: validatedArguments,
     provider: candidate.model.provider,

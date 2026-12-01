@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import { fauxAssistantMessage, fauxToolCall, getModel, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { ClassifierCandidatesError } from "./core/classifier-failure.ts";
 import { conservativeFeatures } from "./core/features.ts";
 import {
   classifyTaskSecondaryWithPi,
@@ -993,6 +994,148 @@ describe("transportFromCandidates", () => {
     await assert.rejects(
       transport(request("secondary")),
       /No configured secondary classifier from the required vendor/,
+    );
+  });
+});
+
+describe("classifier endpoint failure categories", () => {
+  it("reports every endpoint tried, ending with the one that answered", async () => {
+    const transport = transportFromCandidates(
+      [candidate("openai-codex", "gpt-6-luna", "openai"), candidate("openai", "gpt-6-luna", "openai")],
+      async (candidateEntry) => {
+        if (candidateEntry.model.provider === "openai-codex") throw rateLimitError("openai-codex");
+        return {
+          arguments: { ok: true },
+          provider: candidateEntry.model.provider,
+          modelId: candidateEntry.model.id,
+          vendor: candidateEntry.vendor,
+          latencyMs: 10,
+        };
+      },
+    );
+    const result = await transport(request());
+    assert.deepEqual(
+      result.candidates.map(({ latencyMs, ...rest }) => {
+        assert.equal(typeof latencyMs, "number");
+        return rest;
+      }),
+      [
+        {
+          provider: "openai-codex",
+          modelId: "gpt-6-luna",
+          outcome: "failure",
+          category: "rate_limited",
+          httpStatusClass: "4xx",
+        },
+        { provider: "openai", modelId: "gpt-6-luna", outcome: "success" },
+      ],
+    );
+  });
+
+  it("attaches categorized candidates to the exhausted-list error", async () => {
+    const transport = transportFromCandidates([], async () => {
+      throw new Error("unreachable");
+    });
+    await assert.rejects(
+      transport(request("secondary")),
+      (error) => error instanceof ClassifierCandidatesError && error.candidates.length === 0,
+    );
+  });
+
+  it("categorizes registry, credential, and missing-tool-call failures per endpoint", async () => {
+    const faux = registerFauxProvider({
+      api: "router-classifier-category-test",
+      provider: "router-classifier-category-test",
+      models: [{ id: "category-fixture" }],
+    });
+    faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage([])]);
+    try {
+      const result = await classifyTaskWithPi({
+        ctx: {
+          modelRegistry: {
+            find: (provider) => (provider === "missing" ? undefined : faux.getModel()),
+            getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fixture" }),
+          },
+        },
+        registry: [snapshot("missing", "gpt-6-luna"), snapshot("present", "gpt-6-luna")],
+        prompt: "Explain this function",
+        synopsis: {},
+      });
+      assert.equal(result.failedClosed, true);
+      assert.equal(result.attempts.length, 2);
+      for (const attempt of result.attempts) {
+        assert.equal(attempt.errorCategory, "no_tool_call");
+        assert.deepEqual(
+          attempt.candidates.map(({ provider, category }) => [provider, category]),
+          [
+            ["missing", "endpoint_unavailable"],
+            ["present", "no_tool_call"],
+          ],
+        );
+      }
+    } finally {
+      faux.unregister();
+    }
+
+    const unauthenticated = await classifyTaskWithPi({
+      ctx: {
+        modelRegistry: {
+          find: () => getModel("anthropic", "claude-haiku-4-5"),
+          getApiKeyAndHeaders: async () => ({ ok: false, error: "No credential for anthropic: token=secret" }),
+        },
+      },
+      registry: [snapshot("anthropic", "claude-haiku-4-5")],
+      prompt: "Explain this function",
+      synopsis: {},
+    });
+    assert.equal(unauthenticated.attempts[0].errorCategory, "auth");
+  });
+
+  it("marks an endpoint whose API cannot force a tool call as unsupported_api", async (t) => {
+    t.mock.method(globalThis, "fetch", () => {
+      throw new Error("the payload rejection must stop the request first");
+    });
+    const model = { ...getModel("anthropic", "claude-haiku-4-5"), api: "mistral-conversations" };
+    const result = await classifyTaskWithPi({
+      ctx: {
+        modelRegistry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fixture" }),
+        },
+      },
+      registry: [snapshot("anthropic", "claude-haiku-4-5")],
+      prompt: "Explain this function",
+      synopsis: {},
+    });
+    assert.equal(result.attempts[0].errorCategory, "unsupported_api");
+    assert.equal(result.attempts[0].candidates[0].category, "unsupported_api");
+  });
+
+  it("records the HTTP status class of a rejected provider request", async (t) => {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ type: "error", error: { type: "permission_error", message: "denied" } }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const model = getModel("anthropic", "claude-haiku-4-5");
+    const result = await classifyTaskWithPi({
+      ctx: {
+        modelRegistry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fixture", baseUrl: "https://anthropic.invalid" }),
+        },
+      },
+      registry: [snapshot("anthropic", model.id)],
+      prompt: "Explain this function",
+      synopsis: {},
+    });
+    assert.deepEqual(
+      { category: result.attempts[0].errorCategory, httpStatusClass: result.attempts[0].httpStatusClass },
+      { category: "auth", httpStatusClass: "4xx" },
     );
   });
 });
