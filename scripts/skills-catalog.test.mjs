@@ -744,6 +744,20 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
         ...enabledBeforeDollarTest,
         legacyDollarSkill,
       ]);
+      const readdLiteral = await mutate("add", dollarUrl);
+      assert.equal(readdLiteral.code, 0, readdLiteral.stderr);
+      const { enabled: enabledWithLiteral } = JSON.parse(await readFile(skillsConfig, "utf8"));
+      const literalEntry = enabledWithLiteral.at(-1);
+      const expandedPath = join(root, "expanded", "SKILL.md");
+      await writeJson(skillsConfig, { enabled: [...enabledWithLiteral, expandedPath] });
+      await rm(dollarSkill, { recursive: true });
+      const removeSavedLiteral = await mutate("remove", literalEntry.source);
+      assert.equal(removeSavedLiteral.code, 0, removeSavedLiteral.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [
+        ...enabledBeforeDollarTest,
+        legacyDollarSkill,
+        expandedPath,
+      ]);
       await writeJson(skillsConfig, { enabled: enabledBeforeDollarTest });
 
       const { InteractiveMode } = await import(
@@ -763,7 +777,10 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
         ui: { requestRender: () => {} },
       };
       const addSessionSkill = () =>
-        InteractiveMode.prototype.handleSkillsCommand.call(interactive, `/skills add ${skill} --session`);
+        InteractiveMode.prototype.handleSkillsCommand.call(
+          interactive,
+          `/skills add ${pathToFileURL(skill).href} --session`,
+        );
       const pendingAdd = addSessionSkill();
       sessionId = "replacement";
       await pendingAdd;

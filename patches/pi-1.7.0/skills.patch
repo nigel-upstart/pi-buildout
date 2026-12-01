@@ -115,10 +115,10 @@ index 379db9e..0146422 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..70b1d25
+index 0000000..06443b2
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,822 @@
+@@ -0,0 +1,830 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -465,7 +465,7 @@ index 0000000..70b1d25
 +        : env.fs.existsSync(options.resolvedPath)
 +            ? env.fs.realpathSync(options.resolvedPath)
 +            : options.resolvedPath;
-+    const matches = (entry) => {
++    const matchesPath = (entry) => {
 +        const stored = sourceOf(entry);
 +        return key === undefined
 +            ? action === "remove" && stored === source
@@ -476,6 +476,12 @@ index 0000000..70b1d25
 +        const existing = location.key === undefined ? config : config[location.key];
 +        const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
 +        const enabled = enabledEntries(target);
++        const exactSource = options.exactLiteralSource;
++        const matchesLiteral = (entry) => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
++        // Prefer the exact literal entry over another entry whose path matches only after expansion.
++        const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral)
++            ? matchesLiteral
++            : matchesPath;
 +        const matched = enabled.some(matches);
 +        if (action === "remove" && !matched)
 +            return false;
@@ -488,7 +494,7 @@ index 0000000..70b1d25
 +    });
 +}
 +/**
-+ * Removes a persisted entry by its normalized form first, then by its saved repository spelling or a bare-name alias.
++ * Removes a persisted entry by exact literal spelling or normalized path, then tries repository and bare-name aliases.
 + *
 + * A bare name is stored as the catalog name, or as the path it named when that path existed at add time.
 + * Whether the path exists now says nothing about which form was stored: the path may have been deleted, or an
@@ -500,6 +506,7 @@ index 0000000..70b1d25
 +    const candidates = pathLike ? [target] : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
 +    return ([...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
 +        ...options,
++        exactLiteralSource: source,
 +        ...(looksLikePath(candidate) ? { resolvedPath: candidate } : {}),
 +    })) ||
 +        (scope === "repo" && pathLike && updatePersistedSkill(env, "remove", source, scope, options)));
@@ -695,8 +702,9 @@ index 0000000..70b1d25
 +            target = resolveSkillPath(env, source, options.cwd);
 +        }
 +        catch (error) {
-+            if (scope === "session" || !updatePersistedSkill(env, "remove", source, scope, options))
++            if (scope === "session" || !updatePersistedSkill(env, "remove", source, scope, { ...options, exactLiteralSource: source })) {
 +                throw error;
++            }
 +            return { exitCode: 0, lines: [`Disabled ${source} for ${scope} scope.`] };
 +        }
 +    }
