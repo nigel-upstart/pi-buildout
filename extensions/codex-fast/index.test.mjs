@@ -116,6 +116,42 @@ test("real Pi sends Fast hints and samples per selection only before the cutoff"
     return streamResponse(tier, requestedTiers.length === 5 ? "response.done" : "response.completed");
   };
   const originalFetch = t.mock.method(globalThis, "fetch", mockFetch);
+  const originalSocket = globalThis.WebSocket;
+  /** @type {(string | null)[]} */
+  const socketHints = [];
+  /** @type {unknown[]} */
+  const socketTiers = [];
+  /** @type {TestSocket[]} */
+  const sockets = [];
+  class TestSocket extends EventTarget {
+    readyState = 1;
+    /** @param {string} url @param {{headers: HeadersInit}} options */
+    constructor(url, options) {
+      super();
+      assert.equal(url, "wss://chatgpt.com/backend-api/codex/responses");
+      socketHints.push(new Headers(options.headers).get("x-codex-routing-hint"));
+      sockets.push(this);
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    /** @param {string} data */
+    send(data) {
+      socketTiers.push(JSON.parse(data).service_tier);
+      if (socketTiers.length === 1) now = cutoff;
+      queueMicrotask(() => {
+        assert.equal(this.readyState, 1, "the cutoff must not close an in-flight response");
+        const data = JSON.stringify({ type: "response.completed", response: { output: [], status: "completed" } });
+        this.dispatchEvent(new MessageEvent("message", { data }));
+      });
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  const socketConstructor = /** @type {typeof WebSocket} */ (/** @type {unknown} */ (TestSocket));
+  globalThis.WebSocket = socketConstructor;
+  t.after(() => {
+    globalThis.WebSocket = originalSocket;
+  });
   const manager = SessionManager.create(cwd, join(cwd, "sessions"));
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
   settingsManager.setTransport("sse");
@@ -178,13 +214,16 @@ test("real Pi sends Fast hints and samples per selection only before the cutoff"
     "Codex Fast transport (fixture-next): http: model=fixture-next;tier=priority",
   ]);
 
-  // A running session must stop modifying independently configured headers and stop sampling.
-  now = cutoff;
+  // Cross the deadline during a WebSocket response. The next turn must use a new handshake and preserve user headers.
+  session.agent.transport = "websocket";
   await session.setModel(fastModel);
-  assert.equal(globalThis.fetch, originalFetch, "expiry restores the original transport");
   await prompt();
-  assert.equal(requestedTiers.at(-1), undefined);
-  assert.equal(routingHints.at(-1), "model=stale;tier=default");
+  assert.equal(globalThis.fetch, originalFetch, "expiry restores the original transport");
+  assert.equal(globalThis.WebSocket, socketConstructor);
+  assert.equal(sockets[0]?.readyState, 3, "the hinted socket is retired after its response");
+  await prompt();
+  assert.deepEqual(socketTiers, ["priority", undefined]);
+  assert.deepEqual(socketHints, [hint, "model=stale;tier=default"]);
   assert.deepEqual(await samples(), [sample("default"), sample(null), sample("priority", nextModel.id)]);
   assert.equal(notifications.length, 3);
 });
@@ -254,9 +293,10 @@ test("WebSocket handshake trace sees the hint, ignores other endpoints, and rest
   const stop = traceCodexTransport(header, (kind, value) => {
     seen.push({ kind, value });
   });
+  const options = { headers: { [header]: hint, Authorization: "fixture-not-for-trace" } };
+  const url = "wss://chatgpt.com/backend-api/codex/responses";
+  const tracedConstructor = globalThis.WebSocket;
   try {
-    const options = { headers: { [header]: hint, Authorization: "fixture-not-for-trace" } };
-    const url = "wss://chatgpt.com/backend-api/codex/responses";
     const socket = Reflect.construct(globalThis.WebSocket, [url, options]);
     assert.ok(socket instanceof FakeSocket);
     assert.equal(socket.options, options, "trace forwards the handshake options unchanged");
@@ -270,4 +310,6 @@ test("WebSocket handshake trace sees the hint, ignores other endpoints, and rest
     stop();
   }
   assert.equal(globalThis.WebSocket, fake);
+  Reflect.construct(tracedConstructor, [url, options]);
+  assert.equal(seen.length, 2, "a retained constructor must stop tracing too");
 });

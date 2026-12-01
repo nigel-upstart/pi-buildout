@@ -17,19 +17,24 @@ function inspect(
 export function traceCodexTransport(header: string, report: (transport: Transport, value: string | null) => void) {
   const fetch = globalThis.fetch;
   const socket = globalThis.WebSocket;
+  let reporter: typeof report | undefined = report;
   const tracedFetch: typeof fetch = function (input, init) {
-    inspect(input, init, (headers) => {
-      report("http", headers.get(header));
-    });
+    if (reporter) {
+      inspect(input, init, (headers) => {
+        reporter?.("http", headers.get(header));
+      });
+    }
     return fetch(input, init);
   };
   const tracedSocket =
     typeof socket === "function"
       ? new Proxy(socket, {
           construct(target, args: [string | URL, { headers?: HeadersInit }?], newTarget: typeof socket): object {
-            inspect(args[0], args[1], (headers) => {
-              report("websocket", headers.get(header));
-            });
+            if (reporter) {
+              inspect(args[0], args[1], (headers) => {
+                reporter?.("websocket", headers.get(header));
+              });
+            }
             return Reflect.construct(target, args, newTarget) as object;
           },
         })
@@ -37,6 +42,8 @@ export function traceCodexTransport(header: string, report: (transport: Transpor
   globalThis.fetch = tracedFetch;
   if (tracedSocket) globalThis.WebSocket = tracedSocket;
   return () => {
+    // A provider may retain a constructor even after we restore the global.
+    reporter = undefined;
     if (globalThis.fetch === tracedFetch) globalThis.fetch = fetch;
     if (tracedSocket && globalThis.WebSocket === tracedSocket) globalThis.WebSocket = socket;
   };

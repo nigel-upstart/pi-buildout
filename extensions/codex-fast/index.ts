@@ -38,6 +38,7 @@ export default function codexFast(pi: ExtensionAPI): void {
   let selection: Selection | undefined;
   let pending: Sample | undefined;
   let hintedSessionId: string | undefined;
+  let turnInProgress = false;
   let stopTrace: (() => void) | undefined;
   let traceTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -77,6 +78,7 @@ export default function codexFast(pi: ExtensionAPI): void {
     if (!isActive()) return;
     selection = undefined;
     pending = undefined;
+    turnInProgress = false;
     observeSelection(ctx.model);
     if (!traceEnabled || stopTrace) return;
     stopTrace = traceCodexTransport(routingHintHeader, (kind, actual) => {
@@ -106,12 +108,21 @@ export default function codexFast(pi: ExtensionAPI): void {
     if (isActive()) observeSelection(model);
   });
 
+  pi.on("turn_start", () => {
+    turnInProgress = isActive();
+    if (!turnInProgress) retireHintedSocket();
+  });
+
+  pi.on("cache_warming_decision", () => {
+    if (hintedSessionId !== undefined && !isActive()) return { action: "stop" };
+  });
+
   pi.on("before_provider_headers", ({ headers }, { model, sessionManager }) => {
     if (!isCodexModel(model)) return;
     if (!isActive()) {
-      // Retire a cached handshake carrying our hint before sending another Codex request.
-      // Don't interrupt a response already streaming when the clock crosses the cutoff.
-      retireHintedSocket();
+      // An already-started cache warm can overlap a live response. The pool cleanup
+      // closes busy sockets too, so let the turn boundary retire it in that case.
+      if (!turnInProgress) retireHintedSocket();
       return;
     }
     hintedSessionId = sessionManager.getSessionId();
@@ -139,7 +150,11 @@ export default function codexFast(pi: ExtensionAPI): void {
   });
 
   pi.on("turn_end", ({ message, entries }, ctx) => {
-    if (!isActive()) return;
+    turnInProgress = false;
+    if (!isActive()) {
+      retireHintedSocket();
+      return;
+    }
     const sample = pending;
     pending = undefined;
     if (!sample || message.role !== "assistant") return;
