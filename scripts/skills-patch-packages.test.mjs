@@ -51,21 +51,14 @@ describe("findCleanPackage", () => {
     }
   });
 
-  it("selects the clean package installed through each root npm alias", async () => {
-    // A broken alias lookup would turn that version's runtime patch tests back into skips while CI still passed.
+  it("selects the clean coding-agent development dependency without an override", async () => {
+    // Broken default discovery would turn the pinned version's runtime tests into skips.
+    const name = "@earendil-works/pi-coding-agent";
     const manifest = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
-    const prefix = "npm:@earendil-works/pi-coding-agent@";
-    const aliases = Object.entries(manifest.devDependencies ?? {}).filter(
-      ([, specifier]) => typeof specifier === "string" && specifier.startsWith(prefix),
-    );
-    assert.ok(aliases.length > 0, "package.json must declare at least one clean pi package alias");
-
-    for (const [alias, specifier] of aliases) {
-      const version = specifier.slice(prefix.length);
-      assert.ok(patchVersions().includes(version), `${alias} must name a version with a patch, got ${version}`);
-      const { packageRoot, problem } = await withTestPackages("", () => findCleanPackage(version));
-      assert.equal(packageRoot, join(repositoryRoot, "node_modules", alias), problem);
-    }
+    const version = manifest.devDependencies[name];
+    assert.ok(patchVersions().includes(version), `${name} must pin a version with a patch, got ${version}`);
+    const { packageRoot, problem } = await withTestPackages("", () => findCleanPackage(version));
+    assert.equal(packageRoot, join(repositoryRoot, "node_modules", name), problem);
   });
 
   it("fails instead of skipping when a baseline manifest is unreadable", async () => {

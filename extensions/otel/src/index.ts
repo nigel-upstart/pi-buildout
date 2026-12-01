@@ -197,7 +197,8 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (event, _ctx) => {
-    tracker?.startInteraction(event?.prompt);
+    // Pi 1.6.0 also starts runs from idle custom messages, which carry no user prompt.
+    tracker?.startInteraction(event?.messageType === "user" ? event.prompt : undefined);
     const tid = tracker?.activeTraceId();
     if (tid) pi.events.emit("pi-otel:trace-active", { traceId: tid });
   });

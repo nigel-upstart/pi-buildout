@@ -1,9 +1,10 @@
 # Model-aware router
 
-A task-leased, model-aware routing extension for Pi **1.2.0 or newer**. Pi 1.2.0 introduced custom-start
-`before_agent_start` preparation and busy-start semantics that this router relies on. The installer refuses older hosts,
-and the router also rejects them when loaded directly. It classifies semantic task features, applies deterministic
-eligibility/ranking policy, selects a versioned model prompt profile, and records an audit trail.
+A task-leased, model-aware routing extension for Pi **1.6.0 or newer**, the release its tests and contract canary pin.
+It relies on the custom-start `before_agent_start` preparation and busy-start semantics Pi introduced in 1.2.0, which
+1.6.0 keeps as a `messageType` union of user and custom starts. The installer refuses older hosts, and the router also
+rejects them when loaded directly. It classifies semantic task features, applies deterministic eligibility/ranking
+policy, selects a versioned model prompt profile, and records an audit trail.
 
 The extension starts in **shadow mode**: it logs and displays the route but does not change the model, effort, or system
 prompt. Like off mode, shadow exposes no router-only tools. Router safety is **advisory-only in every mode** and never
@@ -137,11 +138,11 @@ timeout thresholds can be inspected directly in [`index.ts`](index.ts) and [`tel
 
 A material secondary correction is accepted only when its routing benefit exceeds the estimated cache-switch penalty.
 Model, effort, prompt profile, features, and archetype move together in one owner/epoch-guarded lease transition. Pi
-1.3.0 has no public setter for the router's run-scoped forced prompt, so the whole tuple waits while a run is active. It
-applies while idle or at the next run start, never aborting the run or generating an extra resume turn. New input,
-fallback, boundaries, overrides, and mode changes invalidate captured ownership and drop the correction. The bounded
-`secondary_reconciliation.swapBoundary` values are `idle`, `next_run`, `dropped`, and `rejected`; old events without
-this field still load. See
+1.6.0 still has no public setter for the router's run-scoped forced prompt, so the whole tuple waits while a run is
+active. It applies while idle or at the next run start, never aborting the run or generating an extra resume turn. New
+input, fallback, boundaries, overrides, and mode changes invalidate captured ownership and drop the correction. The
+bounded `secondary_reconciliation.swapBoundary` values are `idle`, `next_run`, `dropped`, and `rejected`; old events
+without this field still load. See
 [the runtime investigation](../../specs/routing-layer/decisions.md#decision-trust-first-classification-and-whole-tuple-async-correction).
 
 ### Classifier model selection
@@ -179,8 +180,8 @@ The in-process reviewer reaches the parent's model runtime through Pi's private 
 release removes or changes it, the review is skipped with a warning note instead of crashing. The offline Pi contract
 canary (`pi-contract.test.mjs`) fails clearly on that drift and also covers the other Pi host surfaces the router uses.
 Ordinary `npm test` runs it against the pinned development Pi; the daily `pi contract canary` workflow runs it against
-the supported floor (Pi 1.2.0) and the latest release, each installed in isolation by
-`node scripts/pi-contract-canary.mjs <1.2.0|latest>`. A latest release outside `>=1.2.0 <2.0.0` fails as an
+the supported floor (Pi 1.6.0) and the latest release, each installed in isolation by
+`node scripts/pi-contract-canary.mjs <1.6.0|latest>`. A latest release outside `>=1.6.0 <2.0.0` fails as an
 unsupported-upgrade investigation rather than being tested as supported.
 
 Tool arguments cross a second host boundary. Pi validates each model tool call against the tool's JSON Schema with the
@@ -440,11 +441,11 @@ Tool selection is not a host security boundary: enabled tools, extensions, and c
 permissions. For enforced filesystem, process, credential, or network limits, run the whole Pi process inside a
 container, VM, or sandbox with minimal mounts, credentials, and network access. Tool-only isolation leaves host Pi and
 non-delegating extensions outside the boundary. Project trust and the working directory do not sandbox execution. See Pi
-1.3.0's [security guidance](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/security.md),
-[containerization guide](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/containerization.md),
-[CLI tool controls](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/cli.md#tools), and
-[settings reference](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/settings.md#tools).
-These references describe Pi 1.3.0; check the installed host's help when using an older supported version.
+1.6.0's [security guidance](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/security.md),
+[containerization guide](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/containerization.md),
+[CLI tool controls](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/cli.md#tools), and
+[settings reference](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/settings.md#tools).
+These references describe Pi 1.6.0, the supported floor; check the installed host's help on newer releases.
 
 ### Independent reviewer sessions
 

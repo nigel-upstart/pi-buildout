@@ -74,9 +74,10 @@ function testEnvironment(overrides = {}) {
   return env;
 }
 
-async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.HOME, input, env = {} }) {
+async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.HOME, input, env = {}, rpc = false }) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [join(target, "dist", "bundle", "cli.js"), ...args], {
+    const entrypoint = rpc ? "rpc-entry.js" : "cli.js";
+    const child = spawn(process.execPath, [join(target, "dist", "bundle", entrypoint), ...args], {
       cwd,
       env: testEnvironment({
         ...(home === undefined ? {} : { HOME: home }),
@@ -111,7 +112,7 @@ async function copyPackage(packageRoot, target, patchDirectory, { patched = true
     cp(join(packageRoot, "docs"), join(target, "docs"), { recursive: true }),
     copyFile(join(packageRoot, "package.json"), join(target, "package.json")),
   ]);
-  // Pi 1.1.0 can hoist dependencies outside its own node_modules. Link the packages
+  // npm can hoist dependencies outside the Pi package's own node_modules. Link the packages
   // Node actually searches so a fixture outside this checkout has the same imports.
   const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   const resolver = createRequire(join(packageRoot, "package.json"));
@@ -167,6 +168,22 @@ async function writeSkill(skillDirectory, name, description) {
 async function writeJson(path, value) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+const offlineModel = "skills-fixture/test";
+
+async function writeOfflineModel(agentDir) {
+  // RPC needs a selected model even for metadata commands; this fixture never sends a request.
+  await writeJson(join(agentDir, "models.json"), {
+    providers: {
+      "skills-fixture": {
+        baseUrl: "http://127.0.0.1:1/v1",
+        api: "openai-completions",
+        apiKey: "fixture-only",
+        models: [{ id: "test" }],
+      },
+    },
+  });
 }
 
 async function runGit(cwd, args) {
@@ -635,6 +652,190 @@ function isAtLeast(version, minimum) {
   return sortVersions([version, minimum])[0] === minimum;
 }
 
+for (const version of patchVersions()) {
+  test(`pi ${version}: the published RPC entrypoint lists only activated skill commands`, async (t) => {
+    const { packageRoot, problem } = await findCleanPackage(version);
+    if (packageRoot === undefined) {
+      t.skip(problem);
+      return;
+    }
+
+    const root = await mkdtemp(join(tmpdir(), "pi-skills-rpc-"));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const patchedPackage = join(root, "package");
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    await copyPackage(packageRoot, patchedPackage, patchDirectoryFor(version));
+    const skill = join(agentDir, "skills", "fixture");
+    await writeSkill(skill, "fixture", "listed only when activated");
+    await writeOfflineModel(agentDir);
+
+    async function rpcSkills(args) {
+      const { code, stdout, stderr } = await runPatchedCli(
+        patchedPackage,
+        ["--no-session", "--model", offlineModel, ...args],
+        {
+          rpc: true,
+          cwd,
+          home: root,
+          agentDir,
+          input: `${JSON.stringify({ type: "get_commands" })}\n`,
+          env: { PI_EMPTY_SKILL_FIXTURE: "", PI_DOLLAR_SKILL_FIXTURE: "expanded" },
+        },
+      );
+      assert.equal(code, 0, stderr);
+      const response = stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find((message) => message.type === "response" && message.command === "get_commands");
+      assert.equal(response?.success, true, stdout || stderr);
+      return response.data.commands.filter((command) => command.source === "skill").map((command) => command.name);
+    }
+
+    assert.deepEqual(await rpcSkills([]), []);
+    await writeJson(join(agentDir, "skills.json"), { enabled: ["fixture"] });
+    assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
+    assert.deepEqual(await rpcSkills(["--no-skills"]), []);
+    assert.deepEqual(await rpcSkills(["--no-skills", "--skill", skill]), ["skill:fixture"]);
+
+    if (isAtLeast(version, "1.7.0")) {
+      // Bad and empty paths must not activate the checkout or stop an otherwise valid skill.
+      await writeSkill(cwd, "project", "should not load from an empty expansion");
+      const malformedPath = "file:///bad%ZZ";
+      const blankPath = "$PI_EMPTY_SKILL_FIXTURE";
+      const validPath = pathToFileURL(join(skill, "SKILL.md")).href;
+      const skillsConfig = join(agentDir, "skills.json");
+      await writeJson(skillsConfig, { enabled: [malformedPath, blankPath, validPath] });
+      assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
+
+      const mutateFrom = (workingDirectory, ...args) =>
+        runPatchedCli(patchedPackage, ["skills", ...args], {
+          agentDir,
+          cwd: workingDirectory,
+          home: root,
+          env: { PI_EMPTY_SKILL_FIXTURE: "", PI_DOLLAR_SKILL_FIXTURE: "expanded" },
+        });
+      const mutate = (...args) => mutateFrom(cwd, ...args, "--global");
+      const add = await mutate("add", "fixture");
+      assert.equal(add.code, 0, add.stderr);
+      const reject = await mutate("add", blankPath);
+      assert.equal(reject.code, 1, reject.stderr);
+      assert.match(reject.stderr, /expands to an empty string/u);
+      const remove = await mutate("remove", malformedPath);
+      assert.equal(remove.code, 0, remove.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [blankPath, validPath, "fixture"]);
+
+      const legacyDollarSkill = join(root, "cost$$");
+      await writeSkill(legacyDollarSkill, "legacy-dollar", "an existing unescaped path");
+      const { enabled: enabledBeforeDollarTest } = JSON.parse(await readFile(skillsConfig, "utf8"));
+      await writeJson(skillsConfig, { enabled: [...enabledBeforeDollarTest, legacyDollarSkill] });
+      const dollarSkill = join(root, "$PI_DOLLAR_SKILL_FIXTURE");
+      await writeSkill(dollarSkill, "literal-dollar", "file URL with a literal dollar sign");
+      const dollarUrl = pathToFileURL(join(dollarSkill, "SKILL.md")).href.replaceAll("$", "%24");
+      const addLiteral = await mutate("add", dollarUrl);
+      assert.equal(addLiteral.code, 0, addLiteral.stderr);
+      assert.deepEqual((await rpcSkills([])).sort(), ["skill:fixture", "skill:legacy-dollar", "skill:literal-dollar"]);
+      const removeLiteral = await mutate("remove", dollarUrl);
+      assert.equal(removeLiteral.code, 0, removeLiteral.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [
+        ...enabledBeforeDollarTest,
+        legacyDollarSkill,
+      ]);
+      const readdLiteral = await mutate("add", dollarUrl);
+      assert.equal(readdLiteral.code, 0, readdLiteral.stderr);
+      const { enabled: enabledWithLiteral } = JSON.parse(await readFile(skillsConfig, "utf8"));
+      const literalEntry = enabledWithLiteral.at(-1);
+      const expandedPath = join(root, "expanded", "SKILL.md");
+      await writeJson(skillsConfig, { enabled: [...enabledWithLiteral, expandedPath] });
+      await rm(dollarSkill, { recursive: true });
+      const removeSavedLiteral = await mutate("remove", literalEntry.source);
+      assert.equal(removeSavedLiteral.code, 0, removeSavedLiteral.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [
+        ...enabledBeforeDollarTest,
+        legacyDollarSkill,
+        expandedPath,
+      ]);
+      await writeJson(skillsConfig, { enabled: enabledBeforeDollarTest });
+
+      const { InteractiveMode } = await import(
+        pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
+      );
+      let sessionId = "initial";
+      let reloads = 0;
+      const additionalSkillPaths = [];
+      const sessionManager = { getCwd: () => cwd, getSessionId: () => sessionId };
+      const interactive = {
+        sessionManager,
+        session: { sessionManager, resourceLoader: { additionalSkillPaths } },
+        handleReloadCommand: () => {
+          reloads += 1;
+        },
+        chatContainer: { addChild: () => {} },
+        ui: { requestRender: () => {} },
+      };
+      const addSessionSkill = () =>
+        InteractiveMode.prototype.handleSkillsCommand.call(
+          interactive,
+          `/skills add ${pathToFileURL(skill).href} --session`,
+        );
+      const pendingAdd = addSessionSkill();
+      sessionId = "replacement";
+      await pendingAdd;
+      assert.deepEqual(
+        additionalSkillPaths,
+        [],
+        "an async skill add must not mutate the initiating session after switching",
+      );
+      assert.equal(reloads, 0, "an async skill add must not reload the replacement session");
+      await addSessionSkill();
+      assert.deepEqual(additionalSkillPaths, [skill], "the same command works if the session is unchanged");
+      assert.equal(reloads, 1);
+
+      // Repository activation follows the remote; a trust decision belongs to this checkout.
+      // `tools/` here is deliberately outside Pi's ordinary trust-requiring resource directories.
+      await runGit(cwd, ["init", "--quiet"]);
+      await runGit(cwd, ["remote", "add", "origin", "https://example.com/pi-skills/fixture.git"]);
+      await writeSkill(join(cwd, "tools", "repo"), "repo", "opted-in repository skill");
+      const enabled = ["tools/repo"];
+      const trustedSkills = ["skill:fixture", "skill:repo"];
+      if (process.platform !== "win32") {
+        // A literal file: prefix is a relative path, unlike an absolute file:// URL.
+        await writeSkill(join(cwd, "file:tools", "prefix-fixture"), "prefix-fixture", "literal file prefix");
+        enabled.push("file:tools/prefix-fixture");
+        trustedSkills.push("skill:prefix-fixture");
+      }
+      await writeJson(join(agentDir, "repo-skills.json"), { "example.com:pi-skills/fixture": { enabled } });
+      assert.deepEqual(await rpcSkills([]), ["skill:fixture"], "no saved trust decision");
+      const trustFile = join(agentDir, "trust.json");
+      await writeJson(join(cwd, ".pi", "settings.json"), {});
+      assert.equal(
+        InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
+          sessionManager,
+          autoTrustOnReloadCwd: cwd,
+          settingsManager: { isProjectTrusted: () => true },
+          runtimeHost: { services: { agentDir } },
+        }),
+        false,
+        "reload cannot save implicit trust with a pending repository-relative skill",
+      );
+      assert.equal(await exists(trustFile), false);
+      await writeJson(trustFile, { [await realpath(cwd)]: true });
+      assert.deepEqual(await rpcSkills([]), trustedSkills, "the checkout is explicitly trusted");
+      assert.deepEqual(await rpcSkills(["--no-skills"]), [], "opt-out still suppresses repo skills");
+      for (const spelling of ["tools/repo", "./repo"]) {
+        const removeRepo = await mutateFrom(join(cwd, "tools"), "remove", spelling, "--repo");
+        assert.equal(removeRepo.code, 0, removeRepo.stderr);
+        assert.ok(!(await rpcSkills([])).includes("skill:repo"));
+        const reAddRepo = await mutateFrom(join(cwd, "tools"), "add", "./repo", "--repo");
+        assert.equal(reAddRepo.code, 0, reAddRepo.stderr);
+      }
+    }
+  });
+}
+
 /**
  * Starts the patched host in RPC mode with an extension that records `ctx.isProjectTrusted()` at session start.
  * RPC mode starts a session without a model or provider request, so this stays offline.
@@ -654,20 +855,24 @@ async function probeHostProjectTrust(patchedPackage, { agentDir, cwd, home, prob
       `  });\n` +
       `}\n`,
   );
-  const result = await runPatchedCli(patchedPackage, ["--mode", "rpc", "--no-session", "--extension", extension], {
-    agentDir,
-    cwd,
-    home,
-    input: `${JSON.stringify({ type: "get_state" })}\n`,
-    env: { PI_TRUST_PROBE_OUTPUT: output },
-  });
+  await writeOfflineModel(agentDir);
+  const result = await runPatchedCli(
+    patchedPackage,
+    ["--mode", "rpc", "--no-session", "--model", offlineModel, "--extension", extension],
+    {
+      agentDir,
+      cwd,
+      home,
+      input: `${JSON.stringify({ type: "get_state" })}\n`,
+      env: { PI_TRUST_PROBE_OUTPUT: output },
+    },
+  );
   assert.equal(result.code, 0, result.stderr);
   return JSON.parse(await readFile(output, "utf8")).trusted;
 }
 
 // Regressions for upstream fixes that cross the patched seams: saved project distrust, skill diagnostic labels,
-// and path identity between catalog names and explicit paths. Assertions about the fixed upstream behaviour run
-// only for the versions that carry the fix; older versioned patches keep their own upstream behaviour.
+// and path identity between catalog names and explicit paths.
 for (const version of patchVersions()) {
   const patchDirectory = patchDirectoryFor(version);
 
@@ -722,18 +927,16 @@ for (const version of patchVersions()) {
       const trustStore = new ProjectTrustStore(agentDir);
       trustStore.set(distrusted, false);
       const probeRoot = join(fixtureRoot, "probe");
-      if (isAtLeast(version, "1.5.0")) {
-        assert.equal(
-          await resolveProjectTrusted({ cwd: distrusted, trustStore, defaultProjectTrust: "always" }),
-          false,
-          "the skills CLI trust resolution honours a saved distrust decision",
-        );
-        assert.equal(
-          await probeHostProjectTrust(patchedPackage, { agentDir, cwd: distrusted, home, probeRoot }),
-          false,
-          "the patched host reports the saved distrust to extensions",
-        );
-      }
+      assert.equal(
+        await resolveProjectTrusted({ cwd: distrusted, trustStore, defaultProjectTrust: "always" }),
+        false,
+        "the skills CLI trust resolution honours a saved distrust decision",
+      );
+      assert.equal(
+        await probeHostProjectTrust(patchedPackage, { agentDir, cwd: distrusted, home, probeRoot }),
+        false,
+        "the patched host reports the saved distrust to extensions",
+      );
       assert.equal(
         await probeHostProjectTrust(patchedPackage, { agentDir, cwd: undecided, home, probeRoot }),
         true,
@@ -773,8 +976,15 @@ for (const version of patchVersions()) {
         writeSkill(duplicateB, "duplicate", "second duplicate"),
         writeSkill(invalid, "Bad_Name", "invalid name fixture"),
       ]);
+      const malformedPath = "file:///bad%ZZ";
       await writeJson(join(diagnosticsAgentDir, "skills.json"), {
-        enabled: ["missing-skill", duplicateA, duplicateB, invalid],
+        enabled: [
+          ...(isAtLeast(version, "1.7.0") ? [malformedPath, ""] : []),
+          "missing-skill",
+          duplicateA,
+          duplicateB,
+          invalid,
+        ],
       });
       const diagnosticsLoader = new DefaultResourceLoader({
         cwd: undecided,
@@ -783,6 +993,36 @@ for (const version of patchVersions()) {
       });
       await diagnosticsLoader.reload();
       const { diagnostics } = diagnosticsLoader.getSkills();
+      if (isAtLeast(version, "1.7.0")) {
+        const hasMalformedWarning = () =>
+          diagnosticsLoader
+            .getSkills()
+            .diagnostics.some(
+              (d) =>
+                d.type === "warning" &&
+                d.message.startsWith("Active skill path is invalid:") &&
+                d.path === malformedPath,
+            );
+        assert.ok(hasMalformedWarning(), "a malformed file URL is reported without aborting the reload");
+        assert.ok(
+          diagnostics.some((d) => d.type === "warning" && d.message.includes("empty active skill path")),
+          "an empty saved string is reported without aborting the reload",
+        );
+        const extensionSkill = join(fixtureRoot, "extension-skill");
+        await writeSkill(extensionSkill, "extension-skill", "contributed by an extension");
+        diagnosticsLoader.extendResources({
+          skillPaths: [
+            {
+              path: extensionSkill,
+              metadata: { source: "extension:fixture", scope: "temporary", origin: "top-level" },
+            },
+          ],
+        });
+        assert.ok(hasMalformedWarning(), "extension skill discovery preserves persisted-entry warnings");
+        await writeJson(join(diagnosticsAgentDir, "skills.json"), { enabled: [] });
+        await diagnosticsLoader.reload();
+        assert.ok(!hasMalformedWarning(), "a full reload clears the warning once its source is removed");
+      }
       assert.ok(
         diagnostics.some(
           (d) =>
@@ -802,10 +1042,8 @@ for (const version of patchVersions()) {
       const interactive = await readFile(join(patchedPackage, "dist/modes/interactive/interactive-mode.js"), "utf8");
       const patchText = await readFile(join(patchDirectory, "skills.patch"), "utf8");
       assert.doesNotMatch(patchText, /\[Skill (?:warnings|conflicts)\]/u, "the patch never rewrites the label");
-      if (isAtLeast(version, "1.5.0")) {
-        assert.match(interactive, /\[Skill warnings\]/u);
-        assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
-      }
+      assert.match(interactive, /\[Skill warnings\]/u);
+      assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
 
       // Pi 1.5.0 (#10488) folds path identity through getResourcePathKey. A skill activated by catalog name and
       // by an aliased path must still load once through the patched resolver and loader merge.

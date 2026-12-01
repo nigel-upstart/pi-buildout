@@ -1,10 +1,10 @@
 // Pi host contract canary. Each test drives a real Pi session, extension runtime, and model runtime with
 // the offline fixture provider, and asserts the exact Pi behavior the router relies on, including the
 // accepted private `ModelRegistry.runtime` field. Ordinary CI runs it against the pinned development
-// Pi; the scheduled canary workflow reruns it against isolated Pi 1.2.0 and latest-release fixtures
+// Pi; the scheduled canary workflow reruns it against isolated Pi 1.6.0 and latest-release fixtures
 // (see scripts/pi-contract-canary.mjs), where PI_CONTRACT_EXPECTED_VERSION pins the version under test.
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -62,9 +62,20 @@ test("the Pi under test resolves from the selected installation and is in the su
     const prefix = realpathSync(fixture);
     for (const [name, directory] of Object.entries(directories))
       assert.ok(directory.startsWith(prefix), `${name} resolved from ${directory}, outside the fixture ${prefix}`);
+  } else {
+    // Ordinary runs test the exact development pin from this checkout, never a global or hoisted Pi.
+    const root = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
+    const pins = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).devDependencies;
+    assert.equal(VERSION, pins[packages[0]], `${DRIFT}: loaded Pi ${VERSION}, not the pinned ${pins[packages[0]]}`);
+    const modules = join(root, "node_modules");
+    for (const [name, directory] of Object.entries(directories)) {
+      assert.ok(directory.startsWith(modules), `${name} resolved from ${directory}, outside ${modules}`);
+      const { version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+      assert.equal(version, pins[name], `${name} ${version} does not match the development pin ${pins[name]}`);
+    }
   }
   const [major, minor] = VERSION.split(".").map(Number);
-  assert.ok(major === 1 && minor >= 2, `Pi ${VERSION} is outside the supported >=1.2.0 <2.0.0 range`);
+  assert.ok(major === 1 && minor >= 6, `Pi ${VERSION} is outside the supported >=1.6.0 <2.0.0 range`);
 });
 
 test("an actual extension context exposes the private model runtime, and a reviewer reuses its auth and model", async (t) => {
@@ -247,6 +258,47 @@ test("sendMessage with triggerTurn starts exactly one run whose before_agent_sta
   assert.equal(starts[0].message?.customType, "canary-wake");
   assert.equal(f.requests.length, 1, "the custom run made one provider request and no duplicate dispatch");
   assert.match(JSON.stringify(f.requests[0].context.messages), /Advice arrived/);
+});
+
+test("setModel applies the per-model, then default, effort the router's model-switch mirror predicts", async (t) => {
+  // index.ts modelSwitchDefaultEffort mirrors this host rule from getSettings(): the per-model level, else the
+  // default level, else the current level, clamped to the target. A host change here silently desynchronizes it.
+  const f = await sdkFixture(t);
+  let pi;
+  await parentSession(
+    t,
+    f,
+    [
+      (api) => {
+        pi = api;
+      },
+    ],
+    { settings: { defaultThinkingLevel: "low", modelThinkingLevels: { "fixture/reasoning": "high" } } },
+  );
+  const settings = pi.getSettings();
+  assert.equal(settings.defaultThinkingLevel, "low", `${DRIFT}: getSettings() no longer reports defaultThinkingLevel`);
+  assert.equal(
+    settings.modelThinkingLevels?.["fixture/reasoning"],
+    "high",
+    `${DRIFT}: getSettings() no longer keys modelThinkingLevels by provider/id`,
+  );
+
+  assert.equal(await pi.setModel(f.reasoningModel), true);
+  assert.equal(pi.getThinkingLevel(), "high", `${DRIFT}: a per-model thinking level no longer wins on a model switch`);
+  assert.equal(await pi.setModel(f.model), true);
+  assert.equal(pi.getThinkingLevel(), "off", `${DRIFT}: a non-reasoning target is no longer clamped to off`);
+
+  const withoutPerModel = await sdkFixture(t);
+  let other;
+  await parentSession(t, withoutPerModel, [(api) => void (other = api)], {
+    settings: { defaultThinkingLevel: "medium" },
+  });
+  assert.equal(await other.setModel(withoutPerModel.reasoningModel), true);
+  assert.equal(
+    other.getThinkingLevel(),
+    "medium",
+    `${DRIFT}: the default thinking level no longer applies on a switch`,
+  );
 });
 
 test("tool_result observation leaves direct and nested third-party results unchanged", async (t) => {
