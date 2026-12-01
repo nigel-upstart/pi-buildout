@@ -981,6 +981,21 @@ the configured endpoint's own host (rejecting non-HTTP schemes and unbracketing 
 a dashboard that actually came up. It also resets the session-start bookkeeping across session transitions and marks a
 failed LLM request's span, both of which upstream omits.
 
+### `otel.maxAttributeBytes` calibration sources
+
+The decision to keep the 60 KiB default ([#48](https://github.com/nigel-upstart/pi-buildout/issues/48)) is documented in
+`extensions/otel/README.md`. It cites limits read from these sources. No code from them was copied or adapted.
+
+- `teamupstart/corp-otel-gateway` at `68c6419` (internal, no declared license): `config/collector-config.yaml`
+  (receiver, `filter/limits`, batch, `memory_limiter`, and the `awss3/traces` queue) and the `Dockerfile` image pin.
+- OpenTelemetry Collector, <https://github.com/open-telemetry/opentelemetry-collector>, `v0.158.0`, Apache-2.0: the
+  `confighttp` default `max_request_body_size` (20 MiB, applied after decompression) and the `configgrpc`
+  `max_recv_msg_size_mib` handling.
+- OpenTelemetry Collector Contrib, <https://github.com/open-telemetry/opentelemetry-collector-contrib>, `v0.158.0`,
+  Apache-2.0: the `datadogexporter` dependency pin on `datadog-agent/pkg/trace` v0.80.2.
+- Datadog Agent, <https://github.com/DataDog/datadog-agent>, `pkg/trace/v0.80.2`, Apache-2.0: `MaxMetaValLen = 25_000`
+  in `pkg/trace/agent/truncator.go`.
+
 ### Provider-scoped OpenTelemetry ownership
 
 - Source: `pi-otel-telemetry`

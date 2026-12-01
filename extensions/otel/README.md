@@ -113,6 +113,47 @@ The default preserves upstream behavior exactly: without this setting, capture i
 what allows full-fidelity capture to actually leave the machine. A value outside the supported range falls back to the
 default rather than disabling capture or exporting an unbounded attribute.
 
+### Why the default stays at 60 KiB
+
+The default was checked against the `corp-otel-gateway` collector that the bundled endpoint points at
+([#48](https://github.com/nigel-upstart/pi-buildout/issues/48)). Raising it would not get more content into Datadog,
+and it would make it more likely that the gateway rejects a whole export batch. The limits below come from the gateway
+configuration at `teamupstart/corp-otel-gateway@68c6419` (merged `main`, image `opentelemetry-collector-contrib:0.158.0`).
+The running pods were not inspected. The two measured rows come from that same image run locally.
+
+| Stage | Limit | Source |
+| --- | --- | --- |
+| Datadog APM span tags | String values over **25,000 bytes** are cut to 25,000 bytes plus `...` | Measured, plus `MaxMetaValLen` in `datadog-agent/pkg/trace` v0.80.2, pinned by `datadogexporter` v0.158.0 |
+| Gateway OTLP/HTTP receiver | **20 MiB** per request body, counted after decompression. A larger request is rejected whole with HTTP 400 | Measured, plus `confighttp` v0.158.0 default (the gateway sets no `max_request_body_size`) |
+| Gateway OTLP/gRPC receiver (staging only) | **4 MiB** per message | grpc-go default (the gateway sets no `max_recv_msg_size_mib`) |
+| Gateway `filter/limits` | Drops spans with more than 128 attributes, by count, not size | `collector-config.yaml` |
+| S3 raw archive (`awss3/traces`) | Keeps the full value. Each batch holds up to 10,000 spans from all clients for 1 minute, in a 32 MiB byte-sized queue | `collector-config.yaml` |
+
+What this means for the cap:
+
+- **Datadog shows at most 25,000 bytes of any content attribute.** The 60 KiB default already sends more than Datadog
+  keeps, so raising it only adds bytes that Datadog drops. The S3 raw archive is the only sink that keeps the rest.
+- **Larger caps make it easier to fill the receiver limit.** A tool span carries the cap four times: the input as
+  `pi.tool.input` and `gen_ai.tool.call.arguments`, and the result as `pi.tool.output` and `gen_ai.tool.call.result`.
+  A chat span carries it twice, and `gen_ai.input.messages` reaches the cap in any long session because it holds the
+  whole conversation. By default the SDK's `BatchSpanProcessor` sends up to 512 spans per request and flushes every 5
+  seconds. The exporter also does not compress unless `OTEL_EXPORTER_OTLP_COMPRESSION` is set.
+  At the 20 MiB limit, one request can hold this many tool spans that all reach the cap:
+
+  | Cap | Tool spans that reach the cap, per request |
+  | --- | --- |
+  | 60 KiB (default) | 85 |
+  | 256 KiB | 20 |
+  | 1 MiB | 5 |
+
+  Compression does not help, because the limit applies after decompression. Over gRPC the limit is 4 MiB, so the
+  60 KiB default allows 17.
+- **Content goes only on spans.** Log records carry only short lifecycle messages, so Datadog's log-size limits do not
+  affect this setting.
+
+A deployment that exports to a different collector, or one that needs full values in the S3 archive, can still raise
+`otel.maxAttributeBytes`. It should keep 4 × cap × (tool spans per 5 seconds) under that receiver's request limit.
+
 ## Metrics and identity
 
 Every request metric carries the same model/operation labels as before plus `pi.session.id`, `session.id`, and
