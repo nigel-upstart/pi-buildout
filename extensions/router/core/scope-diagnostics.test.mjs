@@ -132,6 +132,9 @@ describe("scope diagnostics", () => {
           detail: "not entitled",
         },
       }),
+      model("openai", "gpt-6-luna", {
+        circuitOpen: "provider circuit open until 2026-12-01T12:15:00.000Z after quota",
+      }),
     ];
     const result = diagnostics({
       patterns: ["openai*/gpt-6-*", "github-copilot/gemini-2.5-pro"],
@@ -160,12 +163,14 @@ describe("scope diagnostics", () => {
       [
         ["scope", "unavailable"],
         ["scope", "endpoint_unhealthy"],
+        ["scope", "circuit_open"],
         ["latest-route", "effort_unsupported"],
       ],
     );
     const output = renderScopeDiagnostics(result);
     assert.match(output, /source=project pattern=github-copilot\/gemini-2\.5-pro/);
     assert.match(output, /code=endpoint_unhealthy detail=last observation was 403: not entitled/);
+    assert.match(output, /code=circuit_open detail=provider circuit open until 2026-12-01T12:15:00\.000Z after quota/);
     assert.match(output, /provider=amazon-bedrock source=environment reason=weight must be between/);
   });
 

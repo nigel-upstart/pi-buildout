@@ -222,6 +222,7 @@ describe(`Pi ${VERSION} router classifier path`, () => {
       PI_ROUTER_MODEL_SCOPE: "*",
       PI_ROUTER_ENDPOINT_HEALTH_PATH: join(f.cwd, "no-health.json"),
       PI_ROUTER_LAST_MODE_PATH: join(f.cwd, "last-mode.jsonl"),
+      PI_ROUTER_CIRCUIT_STATE_PATH: join(f.cwd, "circuits.json"),
     };
     for (const [key, value] of Object.entries(environment)) {
       const previous = process.env[key];

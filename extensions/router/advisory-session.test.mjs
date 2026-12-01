@@ -140,6 +140,8 @@ for (const phase of ["planning", "executing", "building"]) {
     let session;
     const previousScope = process.env.PI_ROUTER_MODEL_SCOPE;
     process.env.PI_ROUTER_MODEL_SCOPE = "*";
+    const previousCircuits = process.env.PI_ROUTER_CIRCUIT_STATE_PATH;
+    process.env.PI_ROUTER_CIRCUIT_STATE_PATH = join(cwd, "circuits.json");
     try {
       const manager = SessionManager.inMemory(cwd);
       const { hooks, latest } = await activeRouter(cwd, manager.getSessionId(), phase);
@@ -253,6 +255,8 @@ for (const phase of ["planning", "executing", "building"]) {
       session?.dispose();
       if (previousScope === undefined) delete process.env.PI_ROUTER_MODEL_SCOPE;
       else process.env.PI_ROUTER_MODEL_SCOPE = previousScope;
+      if (previousCircuits === undefined) delete process.env.PI_ROUTER_CIRCUIT_STATE_PATH;
+      else process.env.PI_ROUTER_CIRCUIT_STATE_PATH = previousCircuits;
       await rm(cwd, { recursive: true, force: true });
     }
   });

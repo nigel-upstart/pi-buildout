@@ -183,6 +183,44 @@ describe("ordinary fallback", () => {
   });
 });
 
+describe("circuit-excluded fallback", () => {
+  it("skips untried rungs an open circuit excludes and names them in the reason", () => {
+    const lease = taskLease("deliberate_tool_workflow", choice("openai", "gpt-5.6-sol"), [
+      choice("openai", "gpt-5.6-terra"),
+      choice("anthropic", "claude-sonnet-5"),
+      choice("amazon-bedrock", "us.anthropic.claude-opus-5"),
+    ]);
+    const excluded = (candidate) => candidate.provider === "openai" || candidate.modelId === "claude-sonnet-5";
+    const next = resolveFallback(lease, "availability", "2026-07-17T00:01:00.000Z", { excluded });
+    assert.equal(next.action, "use_choice");
+    assert.equal(next.choice.provider, "amazon-bedrock");
+    assert.equal(next.lease.attemptIndex, 1);
+    assert.deepEqual(
+      next.lease.fallbacks.map((candidate) => candidate.provider),
+      ["amazon-bedrock"],
+    );
+    assert.equal(next.reason, "sequential fallback after availability (skipped open circuits)");
+  });
+
+  it("restores the previous selection when every untried rung is excluded", () => {
+    const lease = taskLease("deliberate_tool_workflow", choice("openai", "gpt-5.6-sol"), [
+      choice("anthropic", "claude-sonnet-5"),
+    ]);
+    const exhausted = resolveFallback(lease, "availability", "2026-07-17T00:01:00.000Z", { excluded: () => true });
+    assert.equal(exhausted.action, "restore_previous");
+    assert.equal(exhausted.lease, lease, "the terminal lease keeps its original topology");
+  });
+
+  it("keeps the original reason when nothing is excluded", () => {
+    const lease = taskLease("deliberate_tool_workflow", choice("openai", "gpt-5.6-sol"), [
+      choice("anthropic", "claude-sonnet-5"),
+    ]);
+    const next = resolveFallback(lease, "availability", "2026-07-17T00:01:00.000Z", { excluded: () => false });
+    assert.equal(next.reason, "sequential fallback after availability");
+    assert.equal(next.lease.fallbacks, lease.fallbacks);
+  });
+});
+
 describe("review fallback", () => {
   it("keeps standalone review feature-routed and tracked-work review independent of its builder", () => {
     const standalone = taskLease(

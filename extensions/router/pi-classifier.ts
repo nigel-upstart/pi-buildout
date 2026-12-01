@@ -147,6 +147,7 @@ function resolveClassifierTier(registry: readonly RegistryModelSnapshot[], logic
     // budget. Non-reasoning fallback models can still return the required structured tool call.
     if (endpoint.reasoning && !endpoint.supportedEfforts.includes(CLASSIFIER_EFFORT)) continue;
     if (!healthVerdict(endpoint.health).usable) continue;
+    if (endpoint.circuitOpen !== undefined) continue;
     let endpointEffectiveCost: number | undefined;
     try {
       endpointEffectiveCost = calculateEndpointEffectiveCost(

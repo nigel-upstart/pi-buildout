@@ -316,6 +316,34 @@ node scripts/probe-scoped-models.mjs --dry-run # list the scope without calling 
 Recurring failures (4xx and unusable responses) are excluded until re-probed. Transient failures (5xx, timeouts) and
 unprobed endpoints stay eligible. Override the record location with `PI_ROUTER_ENDPOINT_HEALTH_PATH`.
 
+### Cross-lease circuit breakers
+
+In-lease fallback recovers one task and then forgets. To stop every new task from repeating the same failed selection
+during an outage, hard rate limit, or exhausted quota, the router also keeps live circuit breaker state per endpoint and
+per provider, shared across leases, sessions, and pi processes on the machine (`core/circuit-breaker.ts`).
+
+- **Signals.** Only availability counts. A failed attempt is classified from the provider status and error text: 429 is
+  a rate limit, 5xx a server error, timeouts and connection errors are transport failures (all attributed to the
+  endpoint), 401/403 is an authentication failure and quota or usage-limit exhaustion is quota (both attributed to the
+  provider). Errors without an availability signal, truncation, failed deterministic checks, and missing plan validation
+  never reach the breaker. Any answered request (`stop`, `length`, `toolUse`) is a success.
+- **Trips.** An endpoint opens after 3 consecutive failures, a provider after 2 consecutive authentication failures, and
+  quota exhaustion opens its provider immediately. Failures more than an hour old are not counted as consecutive.
+- **Open.** An open endpoint, or every endpoint of an open provider, is excluded with code `circuit_open` from primary
+  route selection, classifier tiers, in-lease fallback rungs, the leased choice of a continuing task, and
+  `/route scope`.
+- **Half-open.** When the cooldown expires the circuit admits the next attempt. A success closes it and resets the
+  backoff; a failure re-opens it at once. Cooldowns start at 1 minute (endpoint), 5 minutes (provider), or 15 minutes
+  (quota), double per consecutive trip, and are capped at 60 minutes. Recovery is passive: the router never sends probe
+  requests to test a circuit.
+- **Separation and audit.** Breaker state is availability only. It never changes route-quality evidence, and every state
+  change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
+  rather than as a field of `attempt_completed`.
+- **Persistence.** State is stored in `~/.pi/agent/router-circuit-breakers.json` (override with
+  `PI_ROUTER_CIRCUIT_STATE_PATH`). It is loaded at session start, and each write re-reads the file and merges per record
+  (newest change wins) before an atomic rename. A missing, corrupt, or foreign-schema file resets every circuit to
+  closed, and deleting the file resets the breakers manually. Writes are best-effort and never disable routing.
+
 ## Cost-first endpoint ordering
 
 Eligibility is resolved before ordering. Every token-billed endpoint for the selected logical model is ordered by

@@ -14,6 +14,13 @@ process.env.PI_ROUTER_ENDPOINT_HEALTH_PATH = "/nonexistent-router-health.json";
 // Recording the last known mode is a real filesystem write; keep every test out of the developer's
 // agent directory unless the test points it somewhere itself.
 process.env.PI_ROUTER_LAST_MODE_PATH = join(await mkdtemp(join(tmpdir(), "pi-router-last-mode-")), "last-mode.jsonl");
+// Circuit breaker state is shared across sessions on disk. By default point it beneath a regular file,
+// so every read is empty and every write fails: each router instance keeps breaker state in memory
+// only and one test's tripped circuit cannot leak into another. Tests that cover persistence inject
+// their own path.
+const circuitStateBlocker = join(await mkdtemp(join(tmpdir(), "pi-router-circuits-")), "not-a-directory");
+await writeFile(circuitStateBlocker, "", "utf8");
+process.env.PI_ROUTER_CIRCUIT_STATE_PATH = join(circuitStateBlocker, "circuits.json");
 import { classifyTask, classifyTaskPrimary } from "./classifier.ts";
 import { deriveArchetype } from "./core/archetype.ts";
 import { POLICY_VERSION } from "./core/policy.ts";
@@ -774,6 +781,8 @@ async function runAdapterTurn({
   models,
   branchEntries = [],
   contextUsage = { tokens: 0, contextWindow: 128_000 },
+  circuitStatePath,
+  now,
 }) {
   const hooks = new Map();
   const commands = new Map();
@@ -861,6 +870,8 @@ async function runAdapterTurn({
     ...(classifyPrimaryTask ? { classifyPrimaryTask } : {}),
     ...(classifySecondaryTask ? { classifySecondaryTask } : {}),
     ...(secondaryReconciliationPolicy ? { secondaryReconciliationPolicy } : {}),
+    ...(circuitStatePath ? { circuitStatePath } : {}),
+    ...(now ? { now } : {}),
   });
   // Pi stays busy through agent_end. Settlement or preparation of a new run releases the old forced prompt.
   for (const event of ["agent_start", "agent_settled", "before_agent_start"]) {
@@ -5810,6 +5821,341 @@ describe("routerExtension", () => {
       if (previousTelemetryPath === undefined) delete process.env.PI_ROUTER_TELEMETRY_PATH;
       else process.env.PI_ROUTER_TELEMETRY_PATH = previousTelemetryPath;
     }
+  });
+
+  describe("cross-lease circuit breakers", () => {
+    const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+    async function circuitFile(records = []) {
+      const path = join(await mkdtemp(join(tmpdir(), "pi-router-circuit-state-")), "circuits.json");
+      if (records.length > 0) await writeFile(path, JSON.stringify({ schemaVersion: 1, records }), "utf8");
+      return path;
+    }
+
+    async function readCircuitFile(path) {
+      return JSON.parse(await readFile(path, "utf8")).records;
+    }
+
+    async function freshRoute({ circuitStatePath, now, sessionId }) {
+      const registries = [];
+      const result = await runAdapterTurn({
+        classifyPrimaryTask: async (input) => {
+          registries.push(input.registry);
+          return primaryClassificationResult({ confidence: 0.95 });
+        },
+        classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+        models: standardRoutingModels(),
+        mode: "active",
+        prompt: "Implement one bounded repository change",
+        sessionId,
+        circuitStatePath,
+        now,
+      });
+      const decision = result.events.findLast(({ kind }) => kind === "route_decision");
+      assert.ok(decision?.data.selection, "fresh task must route");
+      return { result, registries, decision };
+    }
+
+    it("excludes an open endpoint from fresh-task routing and the classifier, then readmits it half-open", async () => {
+      const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "circuit-baseline" });
+      const winner = baseline.decision.data.selection;
+      const winnerKey = `${winner.provider}/${winner.modelId}`;
+      const openRecord = {
+        scope: "endpoint",
+        provider: winner.provider,
+        modelId: winner.modelId,
+        state: "open",
+        consecutiveFailures: 3,
+        tripCount: 1,
+        openedUntil: T0 + 60_000,
+        updatedAt: T0,
+        lastSignal: "server_error",
+      };
+
+      // A restarted process reads the open circuit and routes around it, with the exclusion explained.
+      const open = await freshRoute({
+        circuitStatePath: await circuitFile([openRecord]),
+        now: () => T0 + 30_000,
+        sessionId: "circuit-open",
+      });
+      const rerouted = open.decision.data.selection;
+      assert.notEqual(`${rerouted.provider}/${rerouted.modelId}`, winnerKey);
+      assert.deepEqual(
+        open.decision.data.exclusions.filter(({ candidate }) => candidate === winnerKey),
+        [
+          {
+            candidate: winnerKey,
+            code: "circuit_open",
+            detail: "endpoint circuit open until 2026-12-01T12:01:00.000Z after server_error",
+          },
+        ],
+      );
+      const classifierView = open.registries[0].find(
+        (entry) => entry.provider === winner.provider && entry.modelId === winner.modelId,
+      );
+      assert.match(classifierView.circuitOpen, /^endpoint circuit open/);
+      assert.equal(
+        open.result.events.filter(({ kind }) => kind === "circuit_transition").length,
+        0,
+        "a still-open circuit records no transition",
+      );
+
+      // At cooldown expiry the same persisted record is half-open: eligible again, and the transition is recorded.
+      const halfOpenPath = await circuitFile([openRecord]);
+      const halfOpen = await freshRoute({
+        circuitStatePath: halfOpenPath,
+        now: () => T0 + 60_000,
+        sessionId: "circuit-half-open",
+      });
+      assert.deepEqual(halfOpen.decision.data.selection, winner);
+      const transitions = halfOpen.result.events.filter(({ kind }) => kind === "circuit_transition");
+      assert.deepEqual(
+        transitions.map(({ provider, modelId, data }) => [provider, modelId, data.from, data.to, data.at]),
+        [[winner.provider, winner.modelId, "open", "half_open", "2026-12-01T12:01:00.000Z"]],
+      );
+      assert.equal((await readCircuitFile(halfOpenPath))[0].state, "half_open");
+    });
+
+    function circuitLeaseFixture({ circuitStatePath, now }) {
+      const hooks = new Map();
+      const appended = [];
+      const selectedModels = [];
+      const telemetryEvents = [];
+      const choice = (provider, modelId, effort, profileId, vendor) => ({
+        provider,
+        modelId,
+        logicalModelId: modelId,
+        vendor,
+        effort,
+        ability: 3,
+        profileId,
+        contextWindow: 1_000_000,
+        endpointTier: "manufacturer",
+        rankReason: "bootstrap",
+      });
+      const choices = [
+        choice("openai-codex", "gpt-6-sol", "high", "openai-gpt-6-agent-v1", "openai"),
+        choice("openai-codex", "gpt-6-sol", "medium", "openai-gpt-6-agent-v1", "openai"),
+        choice("anthropic", "claude-opus-5-5", "medium", "anthropic-claude-opus-5-5-agent-v1", "anthropic"),
+      ];
+      const timestamp = new Date(T0).toISOString();
+      const lease = {
+        version: 2,
+        taskId: "circuit-lease-task",
+        startedAt: timestamp,
+        updatedAt: timestamp,
+        archetype: "deliberate_tool_workflow",
+        features: conservativeFeatures("circuit breaker fallback test"),
+        selected: choices[0],
+        fallbacks: choices.slice(1),
+        attemptIndex: 0,
+        promptProfileId: choices[0].profileId,
+        modelSnapshotId: "snapshot",
+        policyVersion: POLICY_VERSION,
+        lastPromptFingerprint: "fingerprint",
+        lifecycle: { phase: "ordinary", policy: "ordinary", taskFingerprint: "task-fingerprint" },
+        safetyEvidence: { baselineChangedFiles: [], checks: [], mutations: [] },
+        manualOverride: false,
+      };
+      const models = [choices[0], choices[2]].map((entry) => ({
+        provider: entry.provider,
+        id: entry.modelId,
+        name: entry.modelId,
+        api: entry.vendor === "anthropic" ? "anthropic-messages" : "openai-responses",
+        baseUrl: "https://models.invalid",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 1 },
+        contextWindow: entry.contextWindow,
+        maxTokens: 128_000,
+      }));
+      const branch = [
+        {
+          type: "custom",
+          customType: "model-router-state",
+          data: { secondarySafetyPending: false, mode: "active", manualOverride: false, active: lease },
+        },
+      ];
+      const pi = {
+        on: (event, handler) => hooks.set(event, handler),
+        registerCommand: () => {},
+        registerTool: () => {},
+        appendEntry: (customType, data) => appended.push({ customType, data }),
+        sendMessage: () => {},
+        setModel: async (model) => {
+          selectedModels.push(model);
+          return true;
+        },
+        setThinkingLevel: () => {},
+        getThinkingLevel: () => "high",
+        exec: async () => ({ stdout: "", stderr: "", code: 1, killed: false }),
+      };
+      routerExtension(pi, {
+        circuitStatePath,
+        now,
+        telemetry: {
+          append: async (event) => {
+            telemetryEvents.push(event);
+          },
+          read: async () => [],
+        },
+      });
+      const ctx = {
+        cwd: "/repo",
+        model: models[0],
+        modelRegistry: {
+          getAll: () => models,
+          getAvailable: () => models,
+          find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
+        },
+        sessionManager: { getBranch: () => branch, getSessionId: () => "circuit-lease-session" },
+        getContextUsage: () => ({ tokens: 10_000, contextWindow: 1_000_000, percent: 1 }),
+        ui: { theme: { fg: (_color, text) => text }, setStatus: () => {}, notify: () => {} },
+      };
+      const endAttempt = async (message, status) => {
+        ctx.model = models.find((model) => model.provider === message.provider && model.id === message.model);
+        hooks.get("agent_start")();
+        if (status !== undefined) hooks.get("after_provider_response")({ status, headers: {} });
+        await hooks.get("agent_end")(
+          {
+            messages: [
+              {
+                role: "assistant",
+                usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+                ...message,
+              },
+            ],
+          },
+          ctx,
+        );
+      };
+      return {
+        hooks,
+        ctx,
+        endAttempt,
+        telemetryEvents,
+        selectedModels,
+        latestLease: () => appended.findLast((entry) => entry.customType === "model-router-state")?.data.active,
+      };
+    }
+
+    it("trips a persisted near-threshold endpoint and skips its remaining rungs within the lease", async () => {
+      const path = await circuitFile([
+        {
+          scope: "endpoint",
+          provider: "openai-codex",
+          modelId: "gpt-6-sol",
+          state: "closed",
+          consecutiveFailures: 2,
+          tripCount: 0,
+          updatedAt: T0 - 1_000,
+          lastSignal: "server_error",
+        },
+      ]);
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => T0 });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "error" }, 503);
+
+      // Without the breaker the next rung is the same endpoint at medium effort.
+      assert.equal(fixture.latestLease().selected.provider, "anthropic");
+      assert.deepEqual(
+        fixture.selectedModels.map((model) => model.provider),
+        ["anthropic"],
+      );
+      const fallback = fixture.telemetryEvents.findLast(({ kind }) => kind === "fallback");
+      assert.equal(fallback.data.reason, "sequential fallback after availability (skipped open circuits)");
+      const transitions = fixture.telemetryEvents.filter(({ kind }) => kind === "circuit_transition");
+      assert.deepEqual(
+        transitions.map(({ provider, modelId, data }) => [
+          provider,
+          modelId,
+          data.scope,
+          data.from,
+          data.to,
+          data.signal,
+        ]),
+        [["openai-codex", "gpt-6-sol", "endpoint", "closed", "open", "server_error"]],
+      );
+      assert.equal(transitions[0].data.openedUntil, "2026-12-01T12:01:00.000Z");
+      // Availability health stays out of the task-quality record of the attempt itself.
+      const attempt = fixture.telemetryEvents.findLast(({ kind }) => kind === "attempt_completed");
+      assert.equal(
+        Object.keys(attempt.data).some((key) => /circuit/i.test(key)),
+        false,
+      );
+      const [persisted] = await readCircuitFile(path);
+      assert.deepEqual(
+        {
+          state: persisted.state,
+          consecutiveFailures: persisted.consecutiveFailures,
+          openedUntil: persisted.openedUntil,
+        },
+        { state: "open", consecutiveFailures: 3, openedUntil: T0 + 60_000 },
+      );
+    });
+
+    it("opens the provider on quota exhaustion and closes it on the next answered request", async () => {
+      const path = await circuitFile();
+      let now = T0;
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => now });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      await fixture.endAttempt({
+        provider: "openai-codex",
+        model: "gpt-6-sol",
+        stopReason: "error",
+        errorMessage: "Codex error: The usage limit has been reached",
+      });
+      assert.equal(fixture.latestLease().selected.provider, "anthropic");
+      let [record] = await readCircuitFile(path);
+      assert.deepEqual(
+        [record.scope, record.provider, record.state, record.openedUntil],
+        ["provider", "openai-codex", "open", T0 + 15 * 60_000],
+      );
+
+      // An answered request from the same provider (an operator selection outside routing) closes it.
+      now = T0 + 1_000;
+      await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "stop" });
+      [record] = await readCircuitFile(path);
+      assert.deepEqual([record.state, record.consecutiveFailures], ["closed", 0]);
+      assert.deepEqual(
+        fixture.telemetryEvents
+          .filter(({ kind }) => kind === "circuit_transition")
+          .map(({ data }) => [data.scope, data.from, data.to]),
+        [
+          ["provider", "closed", "open"],
+          ["provider", "open", "closed"],
+        ],
+      );
+    });
+
+    it("ignores quality failures and errors that carry no availability signal", async () => {
+      const path = await circuitFile([
+        {
+          scope: "endpoint",
+          provider: "openai-codex",
+          modelId: "gpt-6-sol",
+          state: "closed",
+          consecutiveFailures: 2,
+          tripCount: 0,
+          updatedAt: T0 - 1_000,
+          lastSignal: "timeout",
+        },
+      ]);
+      const before = await readFile(path, "utf8");
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => T0 });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      await fixture.endAttempt({
+        provider: "openai-codex",
+        model: "gpt-6-sol",
+        stopReason: "error",
+        errorMessage: "Invalid tool schema: missing required field",
+      });
+      assert.equal(await readFile(path, "utf8"), before, "a model error is not an availability failure");
+      assert.equal(fixture.telemetryEvents.filter(({ kind }) => kind === "circuit_transition").length, 0);
+      // The in-lease fallback still runs, but the same endpoint at lower effort is not circuit-excluded.
+      assert.equal(fixture.latestLease().selected.modelId, "gpt-6-sol");
+      assert.equal(fixture.latestLease().selected.effort, "medium");
+    });
   });
 
   async function launchReview(fixture, runner) {

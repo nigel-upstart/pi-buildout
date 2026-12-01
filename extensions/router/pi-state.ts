@@ -20,6 +20,13 @@ import type { EffortLevel, ModelVendor } from "./core/profiles.ts";
 import { ownProperty } from "./core/object-property.ts";
 import { providerWeightFor, resolveProviderWeights, ROUTER_PROVIDER_WEIGHTS_ENV } from "./core/provider-weights.ts";
 import type { ProviderWeightRejection, ResolvedProviderWeight } from "./core/provider-weights.ts";
+import {
+  circuitVerdict,
+  mergeCircuitStores,
+  parseCircuitStore,
+  serializeCircuitStore,
+} from "./core/circuit-breaker.ts";
+import type { CircuitStore } from "./core/circuit-breaker.ts";
 import { findEndpointHealth, isEndpointHealthRecord } from "./core/health.ts";
 import type { EndpointHealthRecord } from "./core/health.ts";
 import { canonicalVendor, isStandaloneReviewRequest } from "./core/routing.ts";
@@ -251,7 +258,7 @@ export function restoreLeaseState(entries: readonly unknown[], defaultMode: Leas
 /**
  * The registry the router may choose from: every model the operator scoped in through
  * `enabledModels`, narrowed to the ones whose vendor the router supports, annotated with configured
- * availability and last observed health.
+ * availability, last observed health, and any open cross-lease circuit.
  *
  * Scope comes from settings rather than from a table in this repository, because the set of models a
  * machine can actually reach is the operator's decision and changes without this code changing.
@@ -259,6 +266,7 @@ export function restoreLeaseState(entries: readonly unknown[], defaultMode: Leas
 export function buildRegistrySnapshot(
   ctx: ExtensionContext,
   scope: RouterScope = EMPTY_SCOPE,
+  circuits?: { store: CircuitStore; now: number },
 ): RegistryModelSnapshot[] {
   const available = new Set(ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`));
   const snapshots: RegistryModelSnapshot[] = [];
@@ -267,8 +275,10 @@ export function buildRegistrySnapshot(
     if (!vendor) continue;
     if (!matchesScope(model.provider, model.id, scope.patterns)) continue;
     const health = findEndpointHealth(scope.health, model.provider, model.id);
+    const circuit = circuits ? circuitVerdict(circuits.store, model.provider, model.id, circuits.now) : undefined;
     snapshots.push({
       ...(health ? { health } : {}),
+      ...(circuit && !circuit.usable ? { circuitOpen: circuit.reason } : {}),
       provider: model.provider,
       modelId: model.id,
       name: model.name,
@@ -374,6 +384,38 @@ async function readJsonFile(path: string): Promise<unknown> {
   } catch {
     return undefined;
   }
+}
+
+/** Cross-lease circuit breaker state, shared by every pi process on this machine. */
+const ROUTER_CIRCUIT_STATE_FILE = "router-circuit-breakers.json";
+
+export function circuitStatePath(agentDir: string): string {
+  return process.env.PI_ROUTER_CIRCUIT_STATE_PATH ?? join(agentDir, ROUTER_CIRCUIT_STATE_FILE);
+}
+
+/** Best-effort: a missing or invalid file is an empty, all-closed store. */
+export async function readCircuitStore(path: string): Promise<CircuitStore> {
+  return parseCircuitStore(await readJsonFile(path));
+}
+
+/**
+ * Merges this process's breaker state into the file and returns the merged view. Several pi processes
+ * share the file, so the current contents are re-read and merged per record (newest change wins)
+ * immediately before an atomic temp-file rename. A write racing another process inside that window
+ * can lose one record update, which costs at most one rediscovered failure.
+ */
+export async function writeCircuitStore(path: string, local: CircuitStore, now: number): Promise<CircuitStore> {
+  const merged = mergeCircuitStores(await readCircuitStore(path), local, now);
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(serializeCircuitStore(merged), undefined, 2)}\n`, "utf8");
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  return merged;
 }
 
 /** Global start-mode configuration: `{ "startMode": "last" | "off" | "shadow" | "active" }`. */

@@ -8,9 +8,12 @@ import { POLICY_VERSION } from "./core/policy.ts";
 import { conservativeFeatures } from "./core/features.ts";
 import { createTaskLease } from "./core/lease.ts";
 import { selectReviewRoute } from "./core/routing.ts";
+import { recordCircuitFailure, recordCircuitSuccess } from "./core/circuit-breaker.ts";
 import {
   buildRegistrySnapshot,
   cacheEstimate,
+  readCircuitStore,
+  writeCircuitStore,
   EMPTY_SCOPE,
   estimateFinishedTokens,
   latestReportedContextTokens,
@@ -827,5 +830,72 @@ describe("last known router mode", () => {
       if (previousPath === undefined) delete process.env.PI_ROUTER_LAST_MODE_PATH;
       else process.env.PI_ROUTER_LAST_MODE_PATH = previousPath;
     }
+  });
+});
+
+describe("circuit breaker state file", () => {
+  const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+  it("marks only endpoints whose circuit is open in the registry snapshot", () => {
+    const sol = getModel("openai-codex", "gpt-6-sol");
+    const terra = getModel("openai-codex", "gpt-5.6-terra");
+    assert.ok(sol && terra);
+    let store = new Map();
+    for (let index = 0; index < 3; index++) {
+      store = recordCircuitFailure(store, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "server_error",
+        now: T0 + index,
+      }).store;
+    }
+    const ctx = { modelRegistry: { getAll: () => [sol, terra], getAvailable: () => [sol, terra] } };
+    const open = buildRegistrySnapshot(ctx, EMPTY_SCOPE, { store, now: T0 + 10 });
+    assert.match(open.find((entry) => entry.modelId === "gpt-6-sol").circuitOpen, /^endpoint circuit open until/);
+    assert.equal(open.find((entry) => entry.modelId === "gpt-5.6-terra").circuitOpen, undefined);
+    // Once the cooldown expires the endpoint is half-open and eligible again.
+    const halfOpen = buildRegistrySnapshot(ctx, EMPTY_SCOPE, { store, now: T0 + 2 + 60_000 });
+    assert.equal(halfOpen.find((entry) => entry.modelId === "gpt-6-sol").circuitOpen, undefined);
+    assert.equal(
+      buildRegistrySnapshot(ctx, EMPTY_SCOPE).every((entry) => entry.circuitOpen === undefined),
+      true,
+    );
+  });
+
+  it("persists across a restart, merges another process's records, and resets on a corrupt file", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "nested", "circuits.json");
+    assert.equal((await readCircuitStore(path)).size, 0, "a missing file is an all-closed store");
+
+    const quota = recordCircuitFailure(new Map(), {
+      provider: "openai-codex",
+      modelId: "gpt-6-sol",
+      signal: "quota",
+      now: T0,
+    }).store;
+    await writeCircuitStore(path, quota, T0);
+    const restarted = await readCircuitStore(path);
+    assert.deepEqual(restarted, quota);
+
+    // Another process records an unrelated provider without having read the first record.
+    const other = recordCircuitFailure(new Map(), {
+      provider: "anthropic",
+      modelId: "claude-opus-5-5",
+      signal: "quota",
+      now: T0 + 1,
+    }).store;
+    const merged = await writeCircuitStore(path, other, T0 + 1);
+    assert.deepEqual([...merged.keys()].sort(), ["provider:anthropic", "provider:openai-codex"]);
+    assert.deepEqual(await readCircuitStore(path), merged);
+
+    // A later success is a newer tombstone and wins over the persisted open record.
+    const closed = recordCircuitSuccess(restarted, { provider: "openai-codex", modelId: "gpt-6-sol", now: T0 + 2 });
+    const afterSuccess = await writeCircuitStore(path, closed.store, T0 + 2);
+    assert.equal(afterSuccess.get("provider:openai-codex").state, "closed");
+    assert.equal(afterSuccess.get("provider:anthropic").state, "open");
+
+    await writeFile(path, "{ not json", "utf8");
+    assert.equal((await readCircuitStore(path)).size, 0, "a corrupt file resets to closed");
   });
 });
