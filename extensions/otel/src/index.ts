@@ -1,6 +1,8 @@
 /**
  * Modified from upstream pi-otel 0.3.0: passes owned configuration to the span
- * tracker, uses the scoped SDK tracer, and exposes export-delivery health.
+ * tracker, uses the scoped SDK tracer, exposes export-delivery health, wires
+ * the SDK at session_start without a reachability gate, and treats `/otel
+ * stop` / `/otel start` as a runtime disable and resume.
  *
  * pi-otel — OpenTelemetry traces for pi-coding-agent.
  *
@@ -11,9 +13,12 @@
  *
  * See `_plans/SPEC.md` for the full design.
  *
- * The `/otel` command (Aspire launcher) is registered below via
- * `registerOtelCommand`. We also expose `pi.events` channels
- * (`pi-otel:status`, `pi-otel:trace-active`) for future consumers.
+ * Export is on from session_start whenever `otel.enabled` resolves true; no
+ * command is needed. The `/otel` command (Aspire launcher) registered below via
+ * `registerOtelCommand` only changes that state: start/stop the local
+ * dashboard, stop/resume export at runtime, repoint the endpoint, and report
+ * status. We also expose `pi.events` channels (`pi-otel:status`,
+ * `pi-otel:trace-active`) for future consumers.
  *
  * ## pi-otel:log — extensibility API for other pi packages
  *
@@ -56,8 +61,12 @@ import {
   emitLifecycleLog,
   LOG_CHANNEL,
 } from "./otel/logs.js";
-import { getExportHealth, resetExportHealth } from "./otel/health.js";
-import { initSdk, probeEndpoint, shutdownSdk } from "./otel/sdk.js";
+import {
+  getExportHealth,
+  resetExportHealth,
+  setExportState,
+} from "./otel/health.js";
+import { initSdk, shutdownSdk } from "./otel/sdk.js";
 import { registerShellPropagation } from "./shell-propagation.js";
 import { SpanTracker } from "./spans.js";
 
@@ -106,6 +115,10 @@ export default function (pi: ExtensionAPI): void {
   let sessionIdRef: string | undefined;
   let sessionStartLogged = false;
   let shellPropagationOn = false;
+  // Set by `/otel stop`, cleared by `/otel start` or `/otel connect`. It is a
+  // process-lifetime runtime override: a session transition (/clear, /resume)
+  // keeps export stopped until the user resumes it or restarts pi.
+  let exportStopped = false;
 
   const notify = (
     msg: string,
@@ -169,6 +182,12 @@ export default function (pi: ExtensionAPI): void {
       tracker = null;
       return;
     }
+    if (exportStopped) {
+      tracker = null;
+      setExportState("stopped");
+      pi.events.emit("pi-otel:status", { state: "stopped" });
+      return;
+    }
     if (cfg.propagateToShell && cfg.signals.traces && !shellPropagationOn) {
       shellPropagationOn = true;
       registerShellPropagation(pi, ctx.cwd, () => tracker);
@@ -184,16 +203,14 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // ignore
     }
-    // Defer SDK init until the endpoint is reachable — otherwise the metric
-    // reader / log processor begin retrying against a dead endpoint and the
-    // resulting errors get buffered and flushed once it comes online.
-    if (await probeEndpoint(cfg.endpoint)) {
-      wireSdk(cfg);
-    } else {
-      notify(
-        `pi-otel: OTLP endpoint ${cfg.endpoint} not reachable — run /otel start to launch a dashboard, or /otel connect <endpoint> to wire elsewhere.`,
-      );
-    }
+    // Wire unconditionally (#44). Upstream gated this on a one-shot 300 ms TCP
+    // probe, so a collector that was briefly unreachable cost the whole
+    // session's telemetry. The exporters retry on their own schedule, data
+    // produced while the endpoint is down is dropped rather than queued for
+    // replay, and the diag bridge drops failure diagnostics until delivery
+    // recovers (see otel/logs.ts), so a dead endpoint stays quiet. Nothing here
+    // waits on the network, so startup gains no latency.
+    wireSdk(cfg);
   });
 
   pi.on("before_agent_start", async (event, _ctx) => {
@@ -342,9 +359,34 @@ export default function (pi: ExtensionAPI): void {
   // `pi.events.emit("pi-otel:request-status", null)` and we reply with state.
   pi.events.on("pi-otel:request-status", () => {
     pi.events.emit("pi-otel:status", {
-      state: tracker ? "ready" : "disabled",
+      state: tracker ? "ready" : exportStopped ? "stopped" : "disabled",
       health: getExportHealth(),
     });
+  });
+
+  // `/otel stop`: disable export at runtime, whether or not a local dashboard
+  // was running. Pending data is flushed best-effort (bounded) and new spans,
+  // metrics, and logs are not recorded until `/otel start` resumes export.
+  pi.events.on("pi-otel:dashboard-stopped", async () => {
+    exportStopped = true;
+    tracker?.endInteraction();
+    tracker = null;
+    await shutdownSdk();
+    setExportState("stopped");
+    pi.events.emit("pi-otel:status", { state: "stopped" });
+  });
+
+  // `/otel start` when no local dashboard came up: resume a runtime-stopped
+  // export at the resolved endpoint. A no-op when export was never stopped, so
+  // a failed dashboard launch never disturbs a working remote pipeline.
+  pi.events.on("pi-otel:resume", async () => {
+    if (!exportStopped || !ctx0) return;
+    const cfg = resolveConfig(ctx0.cwd);
+    // Runtime commands never override otel.enabled=false / PI_OTEL_DISABLED.
+    if (!cfg.enabled) return;
+    exportStopped = false;
+    await shutdownSdk();
+    wireSdk(cfg);
   });
 
   // Re-init the SDK when the dashboard becomes available mid-session, or when
@@ -355,6 +397,7 @@ export default function (pi: ExtensionAPI): void {
     if (!ctx0) return;
     const cfg = resolveConfig(ctx0.cwd);
     if (!cfg.enabled) return;
+    exportStopped = false;
     const override = (payload ?? {}) as {
       endpoint?: string;
       protocol?: string;

@@ -979,7 +979,12 @@ default and making truncation exact and character-safe), migration of the whole 
 replacing the pre-1.44 spellings rather than dual-writing them, and corrections to the `/otel` command so status probes
 the configured endpoint's own host (rejecting non-HTTP schemes and unbracketing IPv6 literals) and start announces only
 a dashboard that actually came up. It also resets the session-start bookkeeping across session transitions and marks a
-failed LLM request's span, both of which upstream omits.
+failed LLM request's span, both of which upstream omits. Upstream's `session_start` gated SDK wiring on a one-shot 300
+ms TCP probe; the fork removes that gate so export is on from startup (pi-buildout#44). It keeps upstream's stated
+reason for the gate as a requirement rather than a mechanism: the diag bridge drops OTel diagnostics while an export is
+in flight or failing, so a dead endpoint's errors are never queued and replayed. Shutdown is bounded, and `/otel stop` /
+`/otel start` become a runtime export disable and resume. Upstream's `probeEndpoint` and `parseProbeTarget` are retained
+unmodified in behavior, with their upstream tests, but no longer gate startup.
 
 ### Provider-scoped OpenTelemetry ownership
 

@@ -16,22 +16,35 @@ state. A launcher must not carry a second telemetry implementation.
 | Direct `pi` binary or mise shim                                                   | Same managed settings; caller may set `OTEL_RESOURCE_ATTRIBUTES=user.email=...`               | Run one prompt, then `/otel status`                                          |
 | Custom agent directory (`PI_AGENT_DIR` for install; `PI_CODING_AGENT_DIR` for Pi) | Set both to the same directory; OTel reads Pi's settings there and installs by default        | Launch that Pi installation, run one prompt, then `/otel status`             |
 | Mid-session `/otel start` or `/otel connect`                                      | Command endpoint/protocol overrides resolved settings and rebuilds the scoped runtime         | `/otel status` after the first exported signal                               |
+| Mid-session `/otel stop`                                                          | Runtime export disable for the process; `/otel start` resumes at the dashboard or endpoint    | `/otel status` reports `Export: stopped`, then `active` after `/otel start`  |
 | `/clear`, `/reload`, and `/resume` transitions                                    | The process is reused; session id and scoped providers are reset per lifecycle                | Confirm the new session id on spans/metrics and a new `pi.session.start` log |
+
+## Startup and unreachable endpoints
+
+Export is on from `session_start` whenever the extension resolves enabled; no `/otel` command is needed. The SDK is
+wired without a reachability check, so startup never waits on the network and a collector that is unreachable at startup
+is picked up by the exporters' own retry schedule as soon as it answers. While an endpoint is down, data produced in
+that window is dropped rather than queued for replay, nothing is written to the terminal, and OTel's own failure
+diagnostics are not routed into the log pipeline, so no error backlog is delivered when the collector returns. Shutdown
+waits at most two seconds for the final flush, so an endpoint that accepts connections but never answers cannot stall
+`/clear` or exit. `otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs that no `/otel` command
+overrides.
 
 `/otel status` is non-blocking. It reports:
 
 1. whether the extension resolves enabled;
-2. which signals resolve enabled;
-3. whether the endpoint accepts a TCP connection; and
-4. whether each exporter has attempted, failed, or successfully delivered a payload to that endpoint.
+2. the live export state: `active`, `stopped` by `/otel stop`, or inactive;
+3. which signals resolve enabled;
+4. whether the endpoint accepts a TCP connection; and
+5. whether each exporter has attempted, failed, or successfully delivered a payload to that endpoint.
 
 “Accepted” is intentionally narrow: the OTLP exporter received a successful response. Backend indexing and retention are
 verified separately. Before an interaction, traces and metrics may correctly say `no export attempted yet`; the session
 start log gives a logs-enabled deployment an immediate delivery signal.
 
 Programmatic launchers can request the same snapshot by emitting `pi-otel:request-status` and consuming the resulting
-`pi-otel:status` event. The payload contains `state` plus the per-signal health snapshot and never includes exporter
-headers.
+`pi-otel:status` event. The payload contains `state` (`ready`, `stopped`, or `disabled`) plus the per-signal health
+snapshot and never includes exporter headers.
 
 ## Convention mapping
 

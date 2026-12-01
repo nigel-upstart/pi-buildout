@@ -1,6 +1,8 @@
 /**
  * Modified from upstream pi-otel 0.3.0: loggers come from the extension-scoped
- * LoggerProvider rather than the global API provider.
+ * LoggerProvider rather than the global API provider, and the diag bridge
+ * drops OTel diagnostics while delivery is failing or in flight so a dead
+ * endpoint's errors are never queued and replayed once it comes back.
  *
  * LogRecord emission helpers + OTel diag→OTLP bridge.
  *
@@ -18,6 +20,7 @@ import {
   type LoggerProvider,
   SeverityNumber,
 } from "@opentelemetry/api-logs";
+import { deliverySettled } from "./health.js";
 
 const LOGGER_NAME = "pi-otel";
 const LOGGER_VERSION = "0.1.0";
@@ -192,6 +195,11 @@ function emitBridge(
   args: unknown[],
 ): void {
   if (bridgeEmitting) return;
+  // While an export is in flight or the latest one failed, OTel's diagnostics
+  // describe that failure (retry timing, ECONNREFUSED, reader errors). Queuing
+  // them would replay a dead endpoint's error storm to the collector when it
+  // returns, and a failing log export would feed the loop again.
+  if (!deliverySettled()) return;
   // OTel JS internals occasionally pass an Error as the first arg even though
   // DiagLogger types it as string. Normalize so body is always a human-readable
   // string (Aspire renders body as the Message column).

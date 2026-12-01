@@ -1,8 +1,9 @@
 /**
  * Modified from upstream pi-otel 0.3.0: migrated to the OpenTelemetry 2.x /
  * 0.2xx SDK train, replaced global registration with provider-scoped signal
- * pipelines, split process identity out of metric resources, and added export
- * delivery health.
+ * pipelines, split process identity out of metric resources, added export
+ * delivery health, publishes the live export state, and bounds shutdown so a
+ * hung endpoint cannot stall a session transition or exit.
  *
  * OTel SDK bootstrap. Pi owns provider-scoped signal pipelines so it can
  * coexist with instrumentation that already registered global providers.
@@ -58,6 +59,7 @@ import {
   configureExportHealth,
   instrumentExporter,
   resetExportHealth,
+  setExportState,
 } from "./health.js";
 import {
   buildBridgeDiagLogger,
@@ -124,9 +126,11 @@ export function probeTcp(
   });
 }
 
-// Used at session_start to avoid wiring exporters at a dead endpoint —
-// otherwise the metric reader / log processor begin retrying immediately and
-// those failures get buffered and flushed once the endpoint comes online.
+// Inherited from upstream, which gated SDK wiring on this probe at
+// session_start. pi-buildout wires unconditionally (#44): the exporters retry
+// on their own schedule and the diag bridge drops failure diagnostics, so a
+// dead endpoint stays quiet without costing the session's telemetry. Kept for
+// callers that want a one-shot reachability check.
 export function probeEndpoint(
   endpoint: string,
   timeoutMs = 300,
@@ -364,6 +368,7 @@ export function initSdk(
       },
     };
     initOnce = true;
+    setExportState("active");
   } catch (err) {
     const e = err as Error;
     notify?.(`pi-otel: SDK start failed — ${e.message}`, "error");
@@ -394,13 +399,33 @@ export function initSdk(
   return sdk;
 }
 
-export async function shutdownSdk(): Promise<void> {
+/**
+ * Upper bound on how long shutdown waits for the final flush. A collector that
+ * accepts connections but never answers would otherwise hold a session
+ * transition or process exit for the exporter timeout plus its retries.
+ */
+export const SHUTDOWN_TIMEOUT_MS = 2000;
+
+export async function shutdownSdk(
+  timeoutMs = SHUTDOWN_TIMEOUT_MS,
+): Promise<void> {
   if (!sdk) return;
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await sdk.shutdown();
+    // Past the bound, the flush continues detached and its data is abandoned —
+    // the silent-drop policy, not a reason to delay the session.
+    await Promise.race([
+      sdk.shutdown(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]);
   } catch {
     // swallow — silent-drop policy (SPEC §7)
   } finally {
+    if (timer) clearTimeout(timer);
+    setExportState("inactive");
     sdk = null;
     initOnce = false;
     if (ownsDiagLogger) {

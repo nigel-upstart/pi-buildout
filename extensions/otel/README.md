@@ -85,7 +85,11 @@ test instead of drifting silently.
 
 The bundle uses the current owner profile as defaults: enabled, `https://corp-otel-staging-1.upstart.com`,
 `http/protobuf`, service `pi-coding-agent`, GenAI span naming, `captureContent=full`, sample ratio 1, and all three
-signals on. Environment variables and Pi `otel` settings still override these defaults. Full capture can include
+signals on. Environment variables and Pi `otel` settings still override these defaults.
+
+All three signals on is the intended default: `otel.signals.{traces,metrics,logs}` each resolve `true` unless set to
+`false`, and `PI_OTEL_METRICS` / `PI_OTEL_LOGS` override the latter two. Any subset works on its own; a metrics-only or
+logs-only configuration exports that signal and records no spans. Full capture can include
 sensitive prompts and tool output; disable export or reduce capture before using the package where that is not
 appropriate. This fork also adds one setting:
 
@@ -129,6 +133,26 @@ into metric tags, so a random per-process value on metrics would create unbounde
 `service.instance.id` an operator sets explicitly through `OTEL_RESOURCE_ATTRIBUTES` is treated as intentional and does
 reach the metric resource; on traces and logs the generated value takes precedence.
 
+## Startup, `/otel`, and unreachable endpoints
+
+Export is on from `session_start` whenever the extension resolves enabled; no command is needed. Upstream gated SDK
+wiring on a one-shot 300 ms TCP probe, so a collector that was briefly unreachable at startup cost the whole session's
+telemetry until someone ran `/otel start` or `/otel connect`. This fork wires unconditionally:
+
+- Startup does not wait on the network. A collector that comes up later is picked up by the exporters' own retry
+  schedule, with no command.
+- While the endpoint is down, data produced in that window is dropped rather than queued, nothing is written to the
+  terminal, and the diag bridge drops OTel's own diagnostics while an export is in flight or the latest one failed. No
+  backlog of export errors is delivered when the collector returns. A `pi.session.start` record emitted during the
+  outage is dropped with everything else.
+- Shutdown waits at most two seconds for the final flush, so an endpoint that accepts connections but never answers
+  cannot stall `/clear` or exit.
+
+`/otel` only changes that state. `/otel stop` stops a local dashboard if one is running and disables export for the
+rest of the pi process, including across `/clear` and `/resume`. `/otel start` resumes it, at the local dashboard when
+one comes up and otherwise at the resolved endpoint. `/otel connect` repoints and resumes. None of them can override
+`otel.enabled: false` or `PI_OTEL_DISABLED=1`, which remain complete opt-outs.
+
 ## Provider ownership and export health
 
 Trace, metric, and log providers are extension-scoped. The fork never registers them as global providers, so a different
@@ -136,9 +160,10 @@ SDK can coexist in the same process and remains untouched when Pi shuts down. Pi
 propagation serializes the active Pi span context directly; automatic instrumentation owned by some other SDK continues
 to use that SDK's globals.
 
-`/otel status` reports four distinct facts: resolved enablement, configured signals, endpoint TCP reachability, and the
-last accepted or failed OTLP export for each signal. “Accepted” means the configured OTLP endpoint returned success; it
-does not claim that a downstream backend indexed the payload. The check is observational and never gates launch.
+`/otel status` reports five distinct facts: resolved enablement, the live export state (`active`, `stopped`, or
+inactive), configured signals, endpoint TCP reachability, and the last accepted or failed OTLP export for each signal.
+“Accepted” means the configured OTLP endpoint returned success; it does not claim that a downstream backend indexed the
+payload. The check is observational and never gates launch.
 
 ## Owned changes so far
 
@@ -154,8 +179,10 @@ does not claim that a downstream backend indexed the payload. The check is obser
 - `/otel status` probes the configured endpoint's own host instead of loopback, so a remote collector is no longer
   reported `UNREACHABLE`, and the `(unknown)` placeholder is no longer probed as a hostname.
 - `/otel start` announces `pi-otel:dashboard-ready` only when a dashboard actually came up, and includes its `grpc`
-  protocol. Announcing unconditionally rewired the SDK to an endpoint that never started, producing the dead-endpoint
-  retry loop that deferred initialization exists to avoid.
+  protocol. Announcing unconditionally rewired the SDK away from its endpoint to one that never started.
+- The SDK is wired at `session_start` without upstream's reachability gate. Export-failure diagnostics are kept out of
+  the log pipeline, shutdown is bounded, `/otel stop` / `/otel start` disable and resume export at runtime, and
+  `/otel status` reports the live export state.
 - Dependencies that the source imports but upstream only received transitively through `@opentelemetry/sdk-node`
   (`api-logs`, `sdk-logs`, `sdk-metrics`, and the `exporter-logs-*` / `exporter-metrics-*` packages) are now declared
   directly, so the tree installs and typechecks on its own.
