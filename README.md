@@ -7,6 +7,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/clear`                     | `/clear`: replace the current session and disclose project instructions, skills, and tools  | [`extensions/clear/README.md`](extensions/clear/README.md)                           |
 | `extensions/markdown-backlinks`        | Track `@file.ext` pointers found in Markdown and suggest reading them                       | [`extensions/markdown-backlinks/README.md`](extensions/markdown-backlinks/README.md) |
 | `extensions/effort`                    | `/effort`: select and persist thinking effort                                               | [`extensions/effort/README.md`](extensions/effort/README.md)                         |
+| `extensions/codex-fast`                | Opt in to priority for OpenAI Codex requests, including router selections                   | [Codex Fast](#codex-fast)                                                            |
 | `extensions/router`                    | Shadow-first, task-leased model and prompt-profile routing                                  | [`extensions/router/README.md`](extensions/router/README.md)                         |
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `extensions/otel`                      | Vendored OpenTelemetry fork: GenAI spans, metrics, and logs over OTLP (opt-out)             | [`extensions/otel/README.md`](extensions/otel/README.md)                             |
@@ -47,6 +48,45 @@ policy before installing.** To omit it from the local installer, use `--without-
 `PI_OTEL_DISABLED=1` or `otel.enabled=false`. Remove any published `npm:pi-otel` entry from Pi settings first to avoid
 duplicate Pi telemetry. See [`specs/otel-ownership-decision.md`](specs/otel-ownership-decision.md) and
 [`specs/otel-production-readiness.md`](specs/otel-production-readiness.md).
+
+### Codex Fast
+
+To opt in, launch Pi from this checkout with:
+
+```bash
+pi --extension ./extensions/codex-fast/index.ts
+```
+
+This loads alongside your usual extensions. For an `openai-codex` Responses model selected directly or by the router, it
+sets `service_tier: "priority"` in the request and `x-codex-routing-hint: model=<id>;tier=priority` in the headers. No
+`models.json` change or environment variable is needed. The hint goes on SSE requests and new WebSocket handshakes; an
+already-open socket keeps its original handshake headers, so restart Pi to test the change.
+
+The regular installer leaves Fast off. The extension has no automatic expiry. To stop requesting priority, exit the
+Fast-enabled session and launch Pi without the flag.
+
+On Pi 1.3.0 or later, Fast adds one `codex-fast-service-tier` custom entry to Pi's session JSONL after the first turn
+that requests priority for each Codex model selection. Subsequent turns with the same selection do not add entries.
+Switching away and back, opening a new session, or reloading the extension starts a new sample. Other providers are
+untouched.
+
+The entry contains `provider`, `model`, `requestedServiceTier`, and `reportedServiceTier`. The reported value comes from
+the terminal response on SSE or WebSocket and can differ from `"priority"`; `null` means the provider did not report a
+tier for that turn. On [ChatGPT-authenticated Codex][codex-tier-reporting], `"default"` does not reliably indicate
+whether Fast was used. Fast writes no raw payloads, headers, or stream events and does not require an OpenTelemetry
+exporter. To inspect a saved session:
+
+```bash
+jq -c 'select(.type == "custom" and .customType == "codex-fast-service-tier") | .data' /path/to/session.jsonl
+```
+
+For a temporary client-side transport check, restart with `PI_CODEX_FAST_TRACE=1` before the same launch command. The
+first sampled turn per model selection adds `transport` to the JSONL entry and shows the result in the TUI. A match
+confirms the hint was passed to HTTP `fetch` or to a new WebSocket constructor for the ChatGPT Codex endpoint. It does
+not confirm server receipt or Fast routing. `not-observed` can mean Pi reused an open socket. Only the exact expected
+routing hint is logged; other header values, credentials, and bodies are not logged.
+
+[codex-tier-reporting]: https://github.com/openai/codex/issues/14204#issuecomment-4033184620
 
 ### Internal npm prereleases
 

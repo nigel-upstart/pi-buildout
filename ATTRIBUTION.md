@@ -1160,6 +1160,28 @@ properties are original code. We did not adopt XState's persisted snapshot forma
 handler queue, or make the telemetry ledger a state source. We did not copy fast-check examples or its implementation;
 the existing Node test runner remains in place.
 
+## Temporary Codex Fast extension
+
+- Source: Pi (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, and `@earendil-works/pi-telemetry`), MIT.
+  Reviewed [v1.3.0](https://github.com/earendil-works/pi/tree/v1.3.0) (`71023aec1546d6d677a65669c5665c0927ce0dd0`) and
+  [v1.7.0](https://github.com/earendil-works/pi/tree/v1.7.0) (`fb0fe823539f6d04850f6e34748c01f01f212e1f`).
+- Source: OpenAI's public Responses API [create reference][codex-responses-create] and [streaming event
+  reference][codex-responses-events]. Live documentation; no revision or code license was stated.
+- Source: [OpenAI Codex](https://github.com/openai/codex), Apache-2.0, reviewed at
+  `6b991972c5b539198dcea9bac4fc14e57559c3af` and [PR #37345](https://github.com/openai/codex/pull/37345). The CLI's
+  `x-codex-routing-hint` name, model/tier format, and use on HTTP and WebSocket handshakes informed the extension's
+  header. No Rust code, credential handling, or networking implementation was copied.
+
+The extension uses Pi's header and body transformation hooks before transport selection and the raw
+`provider_stream_event` hook before response normalization on both Codex transports. Pi's `debug-provider` example
+demonstrates capturing stream events as custom session entries; this extension uses a `turn_end` custom entry for tier
+metadata only, not the raw stream or an OpenTelemetry exporter. The OpenAI reference specifies that the response tier
+can differ from the request and that `response.completed` carries the response object. This is API use with original
+code; no source was copied. Provider registration, OAuth, core header assembly, and transport selection remain with Pi.
+
+[codex-responses-create]: https://developers.openai.com/api/reference/resources/responses/methods/create
+[codex-responses-events]: https://developers.openai.com/api/reference/resources/responses/streaming-events
+
 ## Upstream RPC integration test hardening and fixture isolation
 
 - Source: `zew1me/pi-buildout` commit `cd2ea61a5c73ee266821cfd292b36faca3b55a49` (`#85`)
