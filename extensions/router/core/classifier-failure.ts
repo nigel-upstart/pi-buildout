@@ -168,5 +168,8 @@ export function classifierFailureOf(error: unknown): ClassifierFailure {
   return categorizeProviderFailure({ ...(status === undefined ? {} : { status }), message });
 }
 
-/** Candidates retained per attempt; real tier lists resolve to far fewer endpoints. */
+/**
+ * Candidates retained per attempt, in the order they were tried. An attempt that tries more
+ * endpoints keeps the first ones, which belong to the most preferred tiers.
+ */
 export const MAX_CLASSIFIER_CANDIDATE_OUTCOMES = 8;

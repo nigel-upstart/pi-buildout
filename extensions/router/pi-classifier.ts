@@ -246,6 +246,17 @@ export function transportFromCandidates(
   };
 }
 
+/** Numeric HTTP status from an adapter diagnostic, such as Bedrock's `bedrock_response_failure`. */
+export function diagnosticHttpStatus(diagnostics: readonly { details?: unknown }[] | undefined): number | undefined {
+  for (const diagnostic of diagnostics ?? []) {
+    const details = diagnostic.details;
+    if (!details || typeof details !== "object") continue;
+    const status = (details as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isInteger(status)) return status;
+  }
+  return undefined;
+}
+
 async function callClassifierModel(
   ctx: ExtensionContext,
   candidate: ClassifierModel,
@@ -270,13 +281,16 @@ async function callClassifierModel(
   // provider may retry, and a payload rejection means the endpoint's API cannot force a tool call.
   let httpStatus: number | undefined;
   let payloadRejected = false;
-  const failure = (message: string) =>
-    new ClassifierEndpointError(
+  const failure = (message: string, diagnosticStatus?: number) => {
+    // Prefer the observed HTTP response; Bedrock instead reports its SDK status as a diagnostic.
+    const status = httpStatus !== undefined && httpStatus >= 400 ? httpStatus : (diagnosticStatus ?? httpStatus);
+    return new ClassifierEndpointError(
       message,
       payloadRejected
         ? { category: "unsupported_api" }
-        : categorizeProviderFailure({ ...(httpStatus === undefined ? {} : { status: httpStatus }), message }),
+        : categorizeProviderFailure({ ...(status === undefined ? {} : { status }), message }),
     );
+  };
   const response = await completeSimple(
     requestModel,
     {
@@ -320,7 +334,7 @@ async function callClassifierModel(
     throw error;
   }
   if (response.stopReason === "error") {
-    throw failure(response.errorMessage ?? "Classifier stopped with error");
+    throw failure(response.errorMessage ?? "Classifier stopped with error", diagnosticHttpStatus(response.diagnostics));
   }
   const toolCall = response.content.find((content) => content.type === "toolCall" && content.name === tool.name);
   if (toolCall?.type !== "toolCall") {

@@ -7,6 +7,7 @@ import { conservativeFeatures } from "./core/features.ts";
 import {
   classifyTaskSecondaryWithPi,
   classifyTaskWithPi,
+  diagnosticHttpStatus,
   selectClassifierModels,
   transportFromCandidates,
 } from "./pi-classifier.ts";
@@ -1137,5 +1138,23 @@ describe("classifier endpoint failure categories", () => {
       { category: result.attempts[0].errorCategory, httpStatusClass: result.attempts[0].httpStatusClass },
       { category: "auth", httpStatusClass: "4xx" },
     );
+  });
+});
+
+describe("diagnosticHttpStatus", () => {
+  it("reads the numeric status from a Bedrock failure diagnostic", () => {
+    assert.equal(
+      diagnosticHttpStatus([
+        { type: "other", timestamp: 1 },
+        {
+          type: "bedrock_response_failure",
+          timestamp: 2,
+          details: { status: 403, errorCode: "AccessDeniedException" },
+        },
+      ]),
+      403,
+    );
+    assert.equal(diagnosticHttpStatus([{ type: "x", timestamp: 1, details: { status: "403" } }]), undefined);
+    assert.equal(diagnosticHttpStatus(undefined), undefined);
   });
 });
