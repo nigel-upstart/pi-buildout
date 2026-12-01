@@ -799,10 +799,12 @@ router/OTel, and development pins remain unchanged; no source checkout or bundle
   [#91](https://github.com/zew1me/pi-buildout/pull/91) at `b64ac9421a2234bee15d7706b4615334e1837a3f`
 
 The [integration patch](pi-overlay/versions/1.7.0/integration.patch) contains modified code and documentation from Pi
-1.7.0: loader, command registration, CLI and TUI dispatch, and the skills guide. The port follows the previously
-attributed 1.6.0 patch structure and reuses this fork's shared overlay and CLI/RPC wrappers. The generated npm runtime
-patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`. The port does not adopt
-Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier patch versions.
+1.7.0: loader, project trust resolver, command registration, CLI and TUI dispatch, and the skills guide. The port
+follows the previously attributed 1.6.0 patch structure and reuses this fork's overlay and CLI/RPC wrappers. Local
+adaptations register repository-relative entries with Pi's trust flow and isolate the session skill list. The generated
+npm runtime patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`. The port
+does not adopt Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier patch
+versions.
 
 ## cross-spawn audit remediation
 

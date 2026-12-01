@@ -30,8 +30,21 @@ index b461a6c..b571534 100755
 +configureHttpDispatcher();
 +
 +main(["--mode", "rpc", ...process.argv.slice(2)]);
+diff --git a/dist/core/project-trust.js b/dist/core/project-trust.js
+index f75fdca..c88bee5 100644
+--- a/dist/core/project-trust.js
++++ b/dist/core/project-trust.js
+@@ -19,7 +19,7 @@ export async function resolveProjectTrusted(options) {
+     if (options.trustOverride !== undefined) {
+         return options.trustOverride;
+     }
+-    if (!hasTrustRequiringProjectResources(options.cwd)) {
++    if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
+         return options.trustStore.get(options.cwd) ?? true;
+     }
+     if (options.extensionsResult) {
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 379db9e..7fb431e 100644
+index 379db9e..b75d5c5 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
 @@ -12,6 +12,7 @@ import { findGitPaths } from "./footer-data-provider.js";
@@ -42,7 +55,23 @@ index 379db9e..7fb431e 100644
  import { loadSkills } from "./skills.js";
  import { BUILTIN_PATH_PREFIX, createSourceInfo, getResourcePathKey, getSyntheticPathSource, isSyntheticPath, } from "./source-info.js";
  import { resetTimings } from "./timings.js";
-@@ -438,11 +439,20 @@ export class DefaultResourceLoader {
+@@ -216,6 +217,7 @@ export class DefaultResourceLoader {
+     packageManager;
+     additionalExtensionPaths;
+     additionalSkillPaths;
++    projectTrustIsImplicit;
+     additionalPromptTemplatePaths;
+     additionalThemePaths;
+     extensionFactories;
+@@ -273,6 +275,7 @@ export class DefaultResourceLoader {
+         this.packageManager.setProgressCallback(options.onPackageProgress);
+         this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
+         this.additionalSkillPaths = options.additionalSkillPaths ?? [];
++        this.projectTrustIsImplicit = options.projectTrustIsImplicit ?? false;
+         this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
+         this.additionalThemePaths = options.additionalThemePaths ?? [];
+         this.noExtensions = options.noExtensions ?? false;
+@@ -438,11 +441,21 @@ export class DefaultResourceLoader {
          }
          this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
          this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
@@ -56,6 +85,7 @@ index 379db9e..7fb431e 100644
 +                cwd: this.cwd,
 +                agentDir: this.agentDir,
 +                settingsManager: this.settingsManager,
++                projectTrustIsImplicit: this.projectTrustIsImplicit,
 +                resolvedSkillResources: resolvedPaths.skills,
 +                resolveResourcePath: (p) => this.resolveResourcePath(p),
 +            });
@@ -68,10 +98,10 @@ index 379db9e..7fb431e 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..242a75f
+index 0000000..0a0ec8b
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,760 @@
+@@ -0,0 +1,775 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -461,6 +491,12 @@ index 0000000..242a75f
 +    }
 +    return entries;
 +}
++/** Repo-relative entries can activate content from this checkout, even outside Pi's resource dirs. */
++export function hasRepositoryRelativeSkills(env, cwd, agentDir) {
++    if (!env.fs.existsSync(env.path.join(agentDir, "repo-skills.json")))
++        return false;
++    return getActiveSkillEntries(env, { cwd, agentDir }).some(({ scope, source }) => scope === "repo" && looksLikePath(source) && !isAnchoredPath(env, expandEnvironmentVariables(env, source).value.trim()));
++}
 +function getProjectAgentSkillDirs(env, cwd) {
 +    const dirs = [];
 +    const repoRoot = git(env, cwd, ["rev-parse", "--show-toplevel"]);
@@ -684,7 +720,7 @@ index 0000000..242a75f
 +    const entryPath = (entry) => {
 +        const value = expandEnvironmentVariables(env, entry.source).value.trim();
 +        if (entry.scope === "repo" && !isAnchoredPath(env, value)) {
-+            if (!manager.isProjectTrusted()) {
++            if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
 +                diagnostics.push({
 +                    type: "warning",
 +                    message: "Repository-relative active skill requires project trust",
@@ -707,13 +743,22 @@ index 0000000..242a75f
 +                diagnostics.push(unresolvedSkillDiagnostic(env, entry));
 +            continue;
 +        }
-+        const path = entryPath(entry);
-+        if (path === undefined)
-+            continue;
-+        if (env.fs.existsSync(path))
-+            paths.push(path);
-+        else
-+            diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++        try {
++            const path = entryPath(entry);
++            if (path === undefined)
++                continue;
++            if (env.fs.existsSync(path))
++                paths.push(path);
++            else
++                diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++        }
++        catch (error) {
++            diagnostics.push({
++                type: "warning",
++                message: `Active skill path is invalid: ${error instanceof Error ? error.message : String(error)}`,
++                path: entry.source,
++            });
++        }
 +    }
 +    return { paths, diagnostics };
 +}
@@ -835,10 +880,10 @@ index 0000000..242a75f
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..686aec7
+index 0000000..d70d76f
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,136 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -899,6 +944,9 @@ index 0000000..686aec7
 +export const sourceOf = core.sourceOf;
 +export function getActiveSkillEntries(options) {
 +    return core.getActiveSkillEntries(env, options);
++}
++export function hasRepositoryRelativeSkills(cwd, agentDir) {
++    return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
 +}
 +export async function getSkillCatalog(options) {
 +    return core.getSkillCatalog(env, options);
@@ -987,14 +1035,14 @@ index 6ca9ad3..3c4d430 100644
  //# sourceMappingURL=slash-commands.js.map
 \ No newline at end of file
 diff --git a/dist/main.js b/dist/main.js
-index b27805a..8f507f5 100644
+index b27805a..316c7a0 100644
 --- a/dist/main.js
 +++ b/dist/main.js
 @@ -30,6 +30,7 @@ import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.js";
  import { exportFromFile } from "./core/export-html/index.js";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.js";
  import { resolveCliModel, resolveModelScopeWithDiagnostics } from "./core/model-resolver.js";
-+import { handleSkillsCli } from "./core/skill-management.js";
++import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.js";
  import { ModelRuntime } from "./core/model-runtime.js";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.js";
  import { resolveProjectTrusted } from "./core/project-trust.js";
@@ -1009,6 +1057,52 @@ index b27805a..8f507f5 100644
      const parsed = parseArgs(args);
      if (parsed.diagnostics.length > 0) {
          for (const d of parsed.diagnostics) {
+@@ -641,7 +646,9 @@ export async function main(cliArgs, options) {
+     time("createSessionManager");
+     const trustStore = new ProjectTrustStore(agentDir);
+     const sessionCwd = sessionManager.getCwd();
+-    const autoTrustOnReloadCwd = parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
++    const hasRepositorySkillResources = (cwd) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
++    const autoTrustOnReloadCwd = parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd) &&
++        !hasRepositorySkillResources(sessionCwd)
+         ? sessionCwd
+         : undefined;
+     const trustPromptMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
+@@ -664,11 +671,12 @@ export async function main(cliArgs, options) {
+         const isInitialRuntime = sessionStartEvent === undefined;
+         const projectTrustDiagnostics = [];
+         const cachedProjectTrust = projectTrustByCwd.get(cwd);
+-        const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
++        const repositorySkillResources = hasRepositorySkillResources(cwd);
++        const hasTrustRequiringResources = repositorySkillResources || hasTrustRequiringProjectResources(cwd);
+         const shouldResolveProjectTrust = parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
+-        const projectTrusted = shouldResolveProjectTrust
+-            ? false
+-            : (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
++        const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
++            (shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
++        const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
+         const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+         const services = await createAgentSessionServices({
+             cwd,
+@@ -684,6 +692,7 @@ export async function main(cliArgs, options) {
+                             trustStore,
+                             trustOverride: parsed.projectTrustOverride,
+                             defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
++                            additionalTrustRequiringResources: repositorySkillResources,
+                             extensionsResult,
+                             projectTrustContext: projectTrustContext ??
+                                 createProjectTrustContext({
+@@ -703,7 +712,8 @@ export async function main(cliArgs, options) {
+                 packageCommandOutput,
+                 onPackageProgress,
+                 additionalExtensionPaths: resolvedExtensionPaths,
+-                additionalSkillPaths: resolvedSkillPaths,
++                additionalSkillPaths: resolvedSkillPaths?.slice(),
++                projectTrustIsImplicit: configuredProjectTrust == null && !hasTrustRequiringResources,
+                 additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+                 additionalThemePaths: resolvedThemePaths,
+                 noExtensions: parsed.noExtensions,
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
 index 6d5d2e0..57a3142 100644
 --- a/dist/modes/interactive/interactive-mode.js
@@ -1059,7 +1153,7 @@ index 6d5d2e0..57a3142 100644
          if (this.session.isStreaming) {
              this.showWarning("Wait for the current response to finish before reloading.");
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..e690a59 100644
+index 19d2bf2..0914041 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -1090,7 +1184,7 @@ index 19d2bf2..e690a59 100644
 +Catalog sources are considered in this order; name collisions keep the first skill found:
 +
 +- Global directories: `~/.pi/agent/skills/` and `~/.agents/skills/`
-+- Project directories, only after the project is trusted: `.pi/skills/` and `.agents/skills/` in the working directory and its ancestors
++- Trusted project directories: `.pi/skills/` in the working directory, and `.agents/skills/` in the working directory and its ancestors (up to the repository root when there is one)
 +- Packages: `skills/` directories or `pi.skills` entries in `package.json`; project packages require trust
 +- Settings: the global `skills` array and, when trusted, the project `skills` array; entries may be files or directories and use package-manager precedence within this group
 +

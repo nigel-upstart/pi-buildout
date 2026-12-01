@@ -93,6 +93,9 @@ for (const version of patchVersions()) {
     assert.match(added, /import \{ handleSkillsCli \} from "\.\/core\/skill-management\.js"/u);
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
+    if (version === "1.7.0") {
+      assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\)/u, "each session owns its skill list");
+    }
   });
 
   test(`pi ${version}: the resource loader asks the shared module for active skills and keeps no skill API of its own`, () => {

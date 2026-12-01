@@ -34,6 +34,10 @@
   ],
   "trackedFiles": [
     {
+      "path": "dist/core/project-trust.js",
+      "source": "built"
+    },
+    {
       "path": "dist/core/resource-loader.js",
       "source": "built"
     },
@@ -76,5 +80,5 @@
       "source": "unchanged"
     }
   ],
-  "maxUpstreamEditedLines": 46
+  "maxUpstreamEditedLines": 68
 }

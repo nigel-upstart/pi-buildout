@@ -170,6 +170,22 @@ async function writeJson(path, value) {
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+const offlineModel = "skills-fixture/test";
+
+async function writeOfflineModel(agentDir) {
+  // RPC needs a selected model even for metadata commands; this fixture never sends a request.
+  await writeJson(join(agentDir, "models.json"), {
+    providers: {
+      "skills-fixture": {
+        baseUrl: "http://127.0.0.1:1/v1",
+        api: "openai-completions",
+        apiKey: "fixture-only",
+        models: [{ id: "test" }],
+      },
+    },
+  });
+}
+
 async function runGit(cwd, args) {
   await new Promise((resolvePromise, reject) => {
     const child = spawn("git", args, { cwd, env: testEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
@@ -653,16 +669,22 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
     await copyPackage(packageRoot, patchedPackage, patchDirectoryFor(version));
     const skill = join(agentDir, "skills", "fixture");
     await writeSkill(skill, "fixture", "listed only when activated");
+    await writeOfflineModel(agentDir);
 
-    async function rpcSkills(args) {
-      const { code, stdout, stderr } = await runPatchedCli(patchedPackage, ["--no-session", ...args], {
-        rpc: true,
-        cwd,
-        home: root,
-        agentDir,
-        input: `${JSON.stringify({ type: "get_commands" })}\n`,
-      });
+    async function rpcSkills(args, expectedWarning) {
+      const { code, stdout, stderr } = await runPatchedCli(
+        patchedPackage,
+        ["--no-session", "--model", offlineModel, ...args],
+        {
+          rpc: true,
+          cwd,
+          home: root,
+          agentDir,
+          input: `${JSON.stringify({ type: "get_commands" })}\n`,
+        },
+      );
       assert.equal(code, 0, stderr);
+      if (expectedWarning) assert.match(stderr, expectedWarning);
       const response = stdout
         .trim()
         .split("\n")
@@ -678,6 +700,25 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
     assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
     assert.deepEqual(await rpcSkills(["--no-skills"]), []);
     assert.deepEqual(await rpcSkills(["--no-skills", "--skill", skill]), ["skill:fixture"]);
+
+    if (isAtLeast(version, "1.7.0")) {
+      // A persisted bad file URL must not prevent an otherwise valid skill or RPC startup.
+      await writeJson(join(agentDir, "skills.json"), { enabled: ["file:///bad%ZZ", "fixture"] });
+      assert.deepEqual(await rpcSkills([], /Active skill path is invalid/u), ["skill:fixture"]);
+
+      // Repository activation follows the remote; a trust decision belongs to this checkout.
+      // `tools/` here is deliberately outside Pi's ordinary trust-requiring resource directories.
+      await runGit(cwd, ["init", "--quiet"]);
+      await runGit(cwd, ["remote", "add", "origin", "https://example.com/pi-skills/fixture.git"]);
+      await writeSkill(join(cwd, "tools", "repo"), "repo", "opted-in repository skill");
+      await writeJson(join(agentDir, "repo-skills.json"), {
+        "example.com:pi-skills/fixture": { enabled: ["tools/repo"] },
+      });
+      assert.deepEqual(await rpcSkills([]), ["skill:fixture"], "no saved trust decision");
+      await writeJson(join(agentDir, "trust.json"), { [await realpath(cwd)]: true });
+      assert.deepEqual(await rpcSkills([]), ["skill:fixture", "skill:repo"], "the checkout is explicitly trusted");
+      assert.deepEqual(await rpcSkills(["--no-skills"]), [], "opt-out still suppresses repo skills");
+    }
   });
 }
 
@@ -700,13 +741,18 @@ async function probeHostProjectTrust(patchedPackage, { agentDir, cwd, home, prob
       `  });\n` +
       `}\n`,
   );
-  const result = await runPatchedCli(patchedPackage, ["--mode", "rpc", "--no-session", "--extension", extension], {
-    agentDir,
-    cwd,
-    home,
-    input: `${JSON.stringify({ type: "get_state" })}\n`,
-    env: { PI_TRUST_PROBE_OUTPUT: output },
-  });
+  await writeOfflineModel(agentDir);
+  const result = await runPatchedCli(
+    patchedPackage,
+    ["--mode", "rpc", "--no-session", "--model", offlineModel, "--extension", extension],
+    {
+      agentDir,
+      cwd,
+      home,
+      input: `${JSON.stringify({ type: "get_state" })}\n`,
+      env: { PI_TRUST_PROBE_OUTPUT: output },
+    },
+  );
   assert.equal(result.code, 0, result.stderr);
   return JSON.parse(await readFile(output, "utf8")).trusted;
 }

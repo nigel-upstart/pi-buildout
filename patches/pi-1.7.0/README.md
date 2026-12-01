@@ -2,8 +2,9 @@
 
 This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.7.0`. It reuses the shared
 [TypeScript overlay](../../pi-overlay) and the 1.6.0 CLI/RPC wrappers. The
-[1.7.0 integration patch](../../pi-overlay/versions/1.7.0/integration.patch) uses Pi's existing interactive `resolvePath`
-import instead of modifying it, reducing the runtime seam to 46 lines.
+[1.7.0 integration patch](../../pi-overlay/versions/1.7.0/integration.patch) hooks repository-relative skill entries
+into Pi's startup trust decision, leaves malformed saved paths inactive with a warning, and keeps `/skills add … --session`
+from mutating the CLI skill list reused by `/new`.
 
 Apply the patch from the checkout without installing extensions:
 

@@ -1,5 +1,5 @@
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..e690a59 100644
+index 19d2bf2..0914041 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -30,7 +30,7 @@ index 19d2bf2..e690a59 100644
 +Catalog sources are considered in this order; name collisions keep the first skill found:
 +
 +- Global directories: `~/.pi/agent/skills/` and `~/.agents/skills/`
-+- Project directories, only after the project is trusted: `.pi/skills/` and `.agents/skills/` in the working directory and its ancestors
++- Trusted project directories: `.pi/skills/` in the working directory, and `.agents/skills/` in the working directory and its ancestors (up to the repository root when there is one)
 +- Packages: `skills/` directories or `pi.skills` entries in `package.json`; project packages require trust
 +- Settings: the global `skills` array and, when trusted, the project `skills` array; entries may be files or directories and use package-manager precedence within this group
 +
@@ -109,8 +109,29 @@ index 19d2bf2..e690a59 100644
  
  Use a [Pi package](packages.md) to distribute one or more skills through npm or git. Keep environment setup inside the skill and declare any required runtime dependencies in the package.
  
+diff --git a/src/core/project-trust.ts b/src/core/project-trust.ts
+index b6f571a..b4109d7 100644
+--- a/src/core/project-trust.ts
++++ b/src/core/project-trust.ts
+@@ -17,6 +17,7 @@ export interface ResolveProjectTrustedOptions {
+ 	trustStore: ProjectTrustStore;
+ 	trustOverride?: boolean;
+ 	defaultProjectTrust?: DefaultProjectTrust;
++	additionalTrustRequiringResources?: boolean;
+ 	extensionsResult?: LoadExtensionsResult;
+ 	projectTrustContext: ProjectTrustContext;
+ 	onExtensionError?: (message: string) => void;
+@@ -49,7 +50,7 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
+ 	if (options.trustOverride !== undefined) {
+ 		return options.trustOverride;
+ 	}
+-	if (!hasTrustRequiringProjectResources(options.cwd)) {
++	if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
+ 		return options.trustStore.get(options.cwd) ?? true;
+ 	}
+ 
 diff --git a/src/core/resource-loader.ts b/src/core/resource-loader.ts
-index 632ceee..6588682 100644
+index 632ceee..96a6b22 100644
 --- a/src/core/resource-loader.ts
 +++ b/src/core/resource-loader.ts
 @@ -37,6 +37,7 @@ import type { PromptTemplate } from "./prompt-templates.ts";
@@ -121,7 +142,31 @@ index 632ceee..6588682 100644
  import { loadSkills } from "./skills.ts";
  import {
  	BUILTIN_PATH_PREFIX,
-@@ -636,12 +637,24 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -314,6 +315,7 @@ export interface DefaultResourceLoaderOptions {
+ 	onPackageProgress?: ProgressCallback;
+ 	additionalExtensionPaths?: string[];
+ 	additionalSkillPaths?: string[];
++	projectTrustIsImplicit?: boolean;
+ 	additionalPromptTemplatePaths?: string[];
+ 	additionalThemePaths?: string[];
+ 	extensionFactories?: InlineExtension[];
+@@ -354,6 +356,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private packageManager: DefaultPackageManager;
+ 	private additionalExtensionPaths: string[];
+ 	private additionalSkillPaths: string[];
++	private readonly projectTrustIsImplicit: boolean;
+ 	private additionalPromptTemplatePaths: string[];
+ 	private additionalThemePaths: string[];
+ 	private extensionFactories: InlineExtension[];
+@@ -424,6 +427,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		this.packageManager.setProgressCallback(options.onPackageProgress);
+ 		this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
+ 		this.additionalSkillPaths = options.additionalSkillPaths ?? [];
++		this.projectTrustIsImplicit = options.projectTrustIsImplicit ?? false;
+ 		this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
+ 		this.additionalThemePaths = options.additionalThemePaths ?? [];
+ 		this.noExtensions = options.noExtensions ?? false;
+@@ -636,12 +640,25 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
@@ -135,6 +180,7 @@ index 632ceee..6588682 100644
 +					cwd: this.cwd,
 +					agentDir: this.agentDir,
 +					settingsManager: this.settingsManager,
++					projectTrustIsImplicit: this.projectTrustIsImplicit,
 +					resolvedSkillResources: resolvedPaths.skills,
 +					resolveResourcePath: (p) => this.resolveResourcePath(p),
 +				});
@@ -149,6 +195,82 @@ index 632ceee..6588682 100644
  		for (const p of this.additionalSkillPaths) {
  			if (isLocalPath(p)) {
  				const resolved = this.resolveResourcePath(p);
+diff --git a/src/core/skill-management-core.ts b/src/core/skill-management-core.ts
+index 1617398..56d4e4d 100644
+--- a/src/core/skill-management-core.ts
++++ b/src/core/skill-management-core.ts
+@@ -556,6 +556,15 @@ export function getActiveSkillEntries(
+   return entries;
+ }
+ 
++/** Repo-relative entries can activate content from this checkout, even outside Pi's resource dirs. */
++export function hasRepositoryRelativeSkills(env: SkillEnvironment, cwd: string, agentDir: string): boolean {
++  if (!env.fs.existsSync(env.path.join(agentDir, "repo-skills.json"))) return false;
++  return getActiveSkillEntries(env, { cwd, agentDir }).some(
++    ({ scope, source }) =>
++      scope === "repo" && looksLikePath(source) && !isAnchoredPath(env, expandEnvironmentVariables(env, source).value.trim()),
++  );
++}
++
+ function getProjectAgentSkillDirs(env: SkillEnvironment, cwd: string): string[] {
+   const dirs: string[] = [];
+   const repoRoot = git(env, cwd, ["rev-parse", "--show-toplevel"]);
+@@ -812,6 +821,8 @@ export type ActiveSkillPathsContext = {
+   cwd: string;
+   agentDir: string;
+   settingsManager?: SettingsManagerLike;
++  /** The host found no trust-requiring resources when the session began; new repository paths still need trust. */
++  projectTrustIsImplicit?: boolean;
+   /** Package resources already resolved by the resource loader for its current reload. */
+   resolvedSkillResources?: readonly ResolvedSkillResource[];
+   resolveResourcePath: (path: string) => string;
+@@ -862,7 +873,7 @@ export async function resolveActiveSkillPaths(
+   const entryPath = (entry: ActiveSkillEntry): string | undefined => {
+     const value = expandEnvironmentVariables(env, entry.source).value.trim();
+     if (entry.scope === "repo" && !isAnchoredPath(env, value)) {
+-      if (!manager.isProjectTrusted()) {
++      if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
+         diagnostics.push({
+           type: "warning",
+           message: "Repository-relative active skill requires project trust",
+@@ -883,10 +894,18 @@ export async function resolveActiveSkillPaths(
+       else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
+       continue;
+     }
+-    const path = entryPath(entry);
+-    if (path === undefined) continue;
+-    if (env.fs.existsSync(path)) paths.push(path);
+-    else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++    try {
++      const path = entryPath(entry);
++      if (path === undefined) continue;
++      if (env.fs.existsSync(path)) paths.push(path);
++      else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++    } catch (error) {
++      diagnostics.push({
++        type: "warning",
++        message: `Active skill path is invalid: ${error instanceof Error ? error.message : String(error)}`,
++        path: entry.source,
++      });
++    }
+   }
+ 
+   return { paths, diagnostics };
+diff --git a/src/core/skill-management.ts b/src/core/skill-management.ts
+index 227727e..20a9ef8 100644
+--- a/src/core/skill-management.ts
++++ b/src/core/skill-management.ts
+@@ -90,6 +90,10 @@ export function getActiveSkillEntries(options: ActiveSkillEntriesOptions): Activ
+   return core.getActiveSkillEntries(env, options);
+ }
+ 
++export function hasRepositoryRelativeSkills(cwd: string, agentDir: string): boolean {
++  return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
++}
++
+ export async function getSkillCatalog(options: {
+   cwd: string;
+   agentDir: string;
 diff --git a/src/core/slash-commands.ts b/src/core/slash-commands.ts
 index 97b2caa..595b12d 100644
 --- a/src/core/slash-commands.ts
@@ -161,14 +283,14 @@ index 97b2caa..595b12d 100644
  	{ name: "quit", description: `Quit ${APP_NAME}` },
  ];
 diff --git a/src/main.ts b/src/main.ts
-index dbd72f5..06a9681 100644
+index dbd72f5..288f36f 100644
 --- a/src/main.ts
 +++ b/src/main.ts
 @@ -50,6 +50,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
  import type { InlineExtension } from "./core/extensions/types.ts";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
  import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
-+import { handleSkillsCli } from "./core/skill-management.ts";
++import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
  import { ModelRuntime } from "./core/model-runtime.ts";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
  import type { ProgressEvent } from "./core/package-manager.ts";
@@ -184,6 +306,54 @@ index dbd72f5..06a9681 100644
  	const parsed = parseArgs(args);
  	if (parsed.diagnostics.length > 0) {
  		for (const d of parsed.diagnostics) {
+@@ -786,8 +792,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 
+ 	const trustStore = new ProjectTrustStore(agentDir);
+ 	const sessionCwd = sessionManager.getCwd();
++	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
+ 	const autoTrustOnReloadCwd =
+-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
++		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd) &&
++		!hasRepositorySkillResources(sessionCwd)
+ 			? sessionCwd
+ 			: undefined;
+ 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
+@@ -817,12 +825,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 		const isInitialRuntime = sessionStartEvent === undefined;
+ 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
+ 		const cachedProjectTrust = projectTrustByCwd.get(cwd);
+-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
++		const repositorySkillResources = hasRepositorySkillResources(cwd);
++		const hasTrustRequiringResources = repositorySkillResources || hasTrustRequiringProjectResources(cwd);
+ 		const shouldResolveProjectTrust =
+ 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
+-		const projectTrusted = shouldResolveProjectTrust
+-			? false
+-			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
++		const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
++			(shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
++		const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
+ 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+ 		const services = await createAgentSessionServices({
+ 			cwd,
+@@ -838,6 +847,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 								trustStore,
+ 								trustOverride: parsed.projectTrustOverride,
+ 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
++								additionalTrustRequiringResources: repositorySkillResources,
+ 								extensionsResult,
+ 								projectTrustContext:
+ 									projectTrustContext ??
+@@ -858,7 +868,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 				packageCommandOutput,
+ 				onPackageProgress,
+ 				additionalExtensionPaths: resolvedExtensionPaths,
+-				additionalSkillPaths: resolvedSkillPaths,
++				additionalSkillPaths: resolvedSkillPaths?.slice(),
++				projectTrustIsImplicit: configuredProjectTrust == null && !hasTrustRequiringResources,
+ 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+ 				additionalThemePaths: resolvedThemePaths,
+ 				noExtensions: parsed.noExtensions,
 diff --git a/src/modes/interactive/interactive-mode.ts b/src/modes/interactive/interactive-mode.ts
 index e5432b0..fb071ae 100644
 --- a/src/modes/interactive/interactive-mode.ts

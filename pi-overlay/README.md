@@ -41,16 +41,17 @@ Measured against each clean package, edits to pre-existing upstream files:
 
 | Pre-existing upstream file                   | Through 1.6.0 | 1.7.0  |
 | -------------------------------------------- | ------------- | ------ |
-| `dist/core/resource-loader.js`               | 16            | 16     |
+| `dist/core/project-trust.js`                 | 0             | 2      |
+| `dist/core/resource-loader.js`               | 16            | 19     |
 | `dist/core/slash-commands.js`                | 1             | 1      |
-| `dist/main.js`                               | 5             | 5      |
+| `dist/main.js`                               | 5             | 22     |
 | `dist/modes/interactive/interactive-mode.js` | 26            | 24     |
-| **Total**                                    | **48**        | **46** |
+| **Total**                                    | **48**        | **68** |
 
-The supported seams make the same calls and compile the shared `skill-management-core.ts` and `skill-management.ts` to
-byte-identical `dist/core/skill-management*.js`. Pi 1.6.0 rebases the integration context around the changed
-model-resolver import in `main.ts`. Pi 1.7.0 already imports `resolvePath` in interactive mode, so that import edit is
-no longer needed. The shared fork overlay and CLI/RPC wrappers are unchanged.
+Through Pi 1.6.0, the shared `skill-management*.ts` modules compile to byte-identical runtime files. Pi 1.7.0 applies a
+version-local diff to the copied modules for startup trust discovery and invalid-path diagnostics without changing
+earlier artifacts. Its runtime also copies the CLI skill array for each session so mutations do not escape that session,
+and reuses the existing interactive `resolvePath` import. The CLI/RPC wrappers are unchanged.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -117,7 +118,7 @@ no upstream source.
 
 ## Reproducibility
 
-For every supported version, the clean build reproduces all four pre-existing runtime files tracked by each patch
+For every supported version, the clean build reproduces the pre-existing runtime files tracked by its patch
 byte-for-byte before the overlay is applied. No normalization is applied. If that ever stops holding, generation fails
 rather than emitting a patch carrying toolchain noise.
 
