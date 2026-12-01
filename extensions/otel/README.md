@@ -141,10 +141,12 @@ telemetry until someone ran `/otel start` or `/otel connect`. This fork wires un
 
 - Startup does not wait on the network. A collector that comes up later is picked up by the exporters' own retry
   schedule, with no command.
-- While the endpoint is down, data produced in that window is dropped rather than queued, nothing is written to the
-  terminal, and the diag bridge drops OTel's own diagnostics while an export is in flight or the latest one failed. No
-  backlog of export errors is delivered when the collector returns. A `pi.session.start` record emitted during the
-  outage is dropped with everything else.
+- While the endpoint is down, nothing is written to the terminal. Spans, metrics, and log records wait in the SDK's
+  bounded batch queues as usual; a batch whose export fails after the exporter's retries is dropped, not retained for
+  replay, and a full queue drops new records. Records still queued when the collector returns, such as a recent
+  `pi.session.start`, are delivered normally.
+- The diag bridge drops OTel's own diagnostics while an export is in flight or the latest one failed, so no backlog of
+  export errors is delivered when the collector returns.
 - Shutdown waits at most two seconds for the final flush, so an endpoint that accepts connections but never answers
   cannot stall `/clear` or exit.
 

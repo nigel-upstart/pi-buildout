@@ -23,12 +23,12 @@ state. A launcher must not carry a second telemetry implementation.
 
 Export is on from `session_start` whenever the extension resolves enabled; no `/otel` command is needed. The SDK is
 wired without a reachability check, so startup never waits on the network and a collector that is unreachable at startup
-is picked up by the exporters' own retry schedule as soon as it answers. While an endpoint is down, data produced in
-that window is dropped rather than queued for replay, nothing is written to the terminal, and OTel's own failure
-diagnostics are not routed into the log pipeline, so no error backlog is delivered when the collector returns. Shutdown
-waits at most two seconds for the final flush, so an endpoint that accepts connections but never answers cannot stall
-`/clear` or exit. `otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs that no `/otel` command
-overrides.
+is picked up by the exporters' own retry schedule as soon as it answers. While an endpoint is down, nothing is written
+to the terminal, a batch whose export fails after the exporter's retries is dropped rather than retained for replay, and
+OTel's own failure diagnostics are not routed into the log pipeline, so no error backlog is delivered when the collector
+returns. Records still in the bounded batch queues when it returns are delivered normally. Shutdown waits at most two
+seconds for the final flush, so an endpoint that accepts connections but never answers cannot stall `/clear` or exit.
+`otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs that no `/otel` command overrides.
 
 `/otel status` is non-blocking. It reports:
 

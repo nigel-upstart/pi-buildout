@@ -55,6 +55,10 @@ let exportState: ExportState = "inactive";
 // endpoint, so the most recently completed export is the best available proxy
 // for whether that endpoint is currently accepting data.
 let inFlight = 0;
+// Incremented whenever health is (re)configured or reset. Exporters remember
+// the generation they were wrapped under, so a retired runtime whose flush
+// outlived a bounded shutdown cannot report into its successor's health.
+let generation = 0;
 let lastResultOk: boolean | undefined;
 
 let health: Omit<ExportHealthSnapshot, "state"> = {
@@ -71,6 +75,9 @@ export function configureExportHealth(args: {
   protocol: string;
   signals: Record<ExportSignal, boolean>;
 }): void {
+  generation += 1;
+  inFlight = 0;
+  lastResultOk = undefined;
   health = {
     configured: true,
     endpoint: args.endpoint,
@@ -102,6 +109,7 @@ export function deliverySettled(): boolean {
 }
 
 export function resetExportHealth(): void {
+  generation += 1;
   inFlight = 0;
   lastResultOk = undefined;
   health = {
@@ -153,19 +161,21 @@ export function instrumentExporter<T extends ExporterShape>(
   signal: ExportSignal,
   exporter: T,
 ): T {
+  const owner = generation;
+  const current = () => owner === generation;
   return new Proxy(exporter, {
     get(target, property, receiver) {
       if (property === "export") {
         return (items: unknown, callback: ExportCallback): void => {
-          beginAttempt(signal);
+          if (current()) beginAttempt(signal);
           try {
             target.export(items, (result) => {
-              finishAttempt(signal, result);
+              if (current()) finishAttempt(signal, result);
               callback(result);
             });
           } catch (error) {
             const result = { code: 1, error: error as Error };
-            finishAttempt(signal, result);
+            if (current()) finishAttempt(signal, result);
             callback(result);
           }
         };
