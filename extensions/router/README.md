@@ -332,10 +332,12 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
 - **Open.** An open endpoint, or every endpoint of an open provider, is excluded with code `circuit_open` from primary
   route selection, classifier tiers, in-lease fallback rungs, the leased choice of a continuing task, and
   `/route scope`.
-- **Half-open.** When the cooldown expires the circuit admits the next attempt. A success closes it and resets the
-  backoff; a failure re-opens it at once. Cooldowns start at 1 minute (endpoint), 5 minutes (provider), or 15 minutes
-  (quota), double per consecutive trip, and are capped at 60 minutes. Recovery is passive: the router never sends probe
-  requests to test a circuit.
+- **Half-open.** When the cooldown expires the circuit admits the next attempt. A success closes it and its provider and
+  resets the backoff; a failure of the same scope re-opens it at once. An endpoint-scoped failure (rate limit, server
+  error, timeout, transport) during a provider's half-open trial counts toward that endpoint only, so the provider stays
+  half-open; another authentication or quota failure re-opens it. Cooldowns start at 1 minute (endpoint), 5 minutes
+  (provider), or 15 minutes (quota), double per consecutive trip, and are capped at 60 minutes. Recovery is passive: the
+  router never sends probe requests to test a circuit.
 - **Separation and audit.** Breaker state is availability only. It never changes route-quality evidence, and every state
   change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
   rather than as a field of `attempt_completed`.
