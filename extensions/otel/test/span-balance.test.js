@@ -43,7 +43,6 @@ function tracker(tracer, captureContent = "full") {
   return new SpanTracker({
     tracer,
     captureContent,
-    spanNaming: "genai",
     cwd: "/tmp/wd",
     sessionId: () => "sess-balance",
   });

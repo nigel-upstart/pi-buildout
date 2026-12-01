@@ -161,9 +161,15 @@ test("the bundled profile exports all signals and content by default, and remain
     assert.equal(config.protocol, "http/protobuf");
     assert.equal(config.serviceName, "pi-coding-agent");
     assert.equal(config.captureContent, "full");
-    assert.equal(config.spanNaming, "genai");
+    assert.equal(Object.hasOwn(config, "spanNaming"), false);
     assert.deepEqual(config.signals, { traces: true, metrics: true, logs: true });
     withEnv("PI_OTEL_DISABLED", "1", () => assert.equal(resolveConfig(cwd).enabled, false));
+  }));
+  // The removed span-naming setting and env var are ignored, not resurrected.
+  withCleanOtelEnv(() => withSettings({ spanNaming: "legacy" }, (cwd) => {
+    withEnv("PI_OTEL_SPAN_NAMING", "legacy", () => {
+      assert.equal(Object.hasOwn(resolveConfig(cwd), "spanNaming"), false);
+    });
   }));
   withCleanOtelEnv(() => withSettings({ captureContent: "metadata_only", signals: { logs: false, metrics: false } }, (cwd) => {
     const config = resolveConfig(cwd);
@@ -290,7 +296,7 @@ function toolResultAttrs(maxAttributeBytes, result) {
   tracker.startTurn(0);
   tracker.startTool("call-1", "bash", { cmd: "ls" });
   tracker.endTool("call-1", { isError: false, result });
-  return tracer.spans.find((s) => s.name === "pi.tool.bash").attributes;
+  return tracer.spans.find((s) => s.name === "execute_tool bash").attributes;
 }
 
 test("a tool result larger than 60 KiB is exported intact under a raised cap", () => {
@@ -330,10 +336,10 @@ test("a raised cap reaches prompt, message-list, and tool-input attributes", () 
   tracker.endTool("call-1", { isError: false, result: "ok" });
   tracker.noteAssistantMessage({ content: big, provider: "anthropic" });
 
-  const interaction = tracer.spans.find((s) => s.name === "pi.interaction");
+  const interaction = tracer.spans.find((s) => s.name === "invoke_agent pi");
   assert.equal(interaction.attributes["pi.user_prompt"], big);
 
-  const llm = tracer.spans.find((s) => s.name === "pi.llm_request");
+  const llm = tracer.spans.find((s) => s.name === "chat claude-sonnet-4");
   for (const key of ["gen_ai.input.messages", "gen_ai.output.messages"]) {
     assert.ok(
       !llm.attributes[key].endsWith(SUFFIX),
@@ -342,7 +348,7 @@ test("a raised cap reaches prompt, message-list, and tool-input attributes", () 
     assert.ok(llm.attributes[key].includes(big));
   }
 
-  const tool = tracer.spans.find((s) => s.name === "pi.tool.bash");
+  const tool = tracer.spans.find((s) => s.name === "execute_tool bash");
   assert.ok(tool.attributes["pi.tool.input"].includes(big));
   assert.ok(!tool.attributes["pi.tool.input"].endsWith(SUFFIX));
 });
@@ -357,7 +363,7 @@ test("omitting maxAttributeBytes preserves upstream truncation behavior", () => 
     sessionId: () => "sess-1",
   });
   tracker.startInteraction(big);
-  const interaction = tracer.spans.find((s) => s.name === "pi.interaction");
+  const interaction = tracer.spans.find((s) => s.name === "invoke_agent pi");
   const prompt = interaction.attributes["pi.user_prompt"];
   assert.ok(prompt.endsWith(SUFFIX));
   assert.ok(

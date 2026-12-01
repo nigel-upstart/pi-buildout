@@ -1,3 +1,6 @@
+// Modified from upstream pi-otel 0.3.0: the legacy/genai span-naming
+// comparison tests are replaced by tests that pin the single GenAI span model
+// and the exact `pi.*` attributes it carries.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SpanKind } from "@opentelemetry/api";
@@ -32,14 +35,14 @@ function recordingTracer() {
   };
 }
 
-function run(spanNaming, provider = "openai") {
+function run(provider = "openai", extraOpts = {}) {
   const tracer = recordingTracer();
   const tracker = new SpanTracker({
     tracer,
     captureContent: "metadata_only",
-    spanNaming,
     cwd: "/tmp/wd",
     sessionId: () => "sess-1",
+    ...extraOpts,
   });
   tracker.startInteraction("hello");
   tracker.startTurn(0);
@@ -55,32 +58,8 @@ function run(spanNaming, provider = "openai") {
 const OP = "gen_ai.operation.name";
 const PROVIDER = "gen_ai.provider.name";
 
-test("legacy naming (default) keeps the pi.* span names and sets no SpanKind", () => {
-  const [interaction, turn, llm, tool] = run("legacy");
-  assert.equal(interaction.name, "pi.interaction");
-  assert.equal(turn.name, "pi.turn");
-  assert.equal(llm.name, "pi.llm_request");
-  assert.equal(tool.name, "pi.tool.bash");
-  for (const s of [interaction, turn, llm, tool]) {
-    assert.equal(s.kind, undefined, `${s.name} must not set SpanKind`);
-  }
-  assert.equal(interaction.attributes[OP], undefined);
-  assert.equal(turn.attributes[OP], undefined);
-  assert.equal(llm.attributes[OP], "chat");
-  assert.equal(tool.attributes[OP], undefined);
-  assert.equal(interaction.attributes["gen_ai.agent.name"], undefined);
-  // Legacy never carries provider metadata, even though run() passes one.
-  for (const s of [interaction, turn, llm, tool]) {
-    assert.equal(s.attributes[PROVIDER], undefined, `${s.name}.${PROVIDER}`);
-  }
-});
-
-test("omitting spanNaming behaves exactly like legacy", () => {
-  assert.deepEqual(run(undefined), run("legacy"));
-});
-
-test("genai naming emits spec span names, operation.name and SpanKind", () => {
-  const [interaction, turn, llm, tool] = run("genai");
+test("spans carry GenAI names, operation.name and the spec SpanKind", () => {
+  const [interaction, turn, llm, tool] = run();
   assert.equal(interaction.name, "invoke_agent pi");
   assert.equal(interaction.attributes[OP], "invoke_agent");
   assert.equal(interaction.attributes["gen_ai.agent.name"], "pi");
@@ -105,53 +84,96 @@ test("genai naming emits spec span names, operation.name and SpanKind", () => {
   assert.equal(tool.attributes[PROVIDER], undefined);
 });
 
+test("the removed pi.interaction / pi.llm_request / pi.tool.* span names are never emitted", () => {
+  // A caller still passing the removed option must not resurrect them.
+  for (const extraOpts of [{}, { spanNaming: "legacy" }]) {
+    const names = run("openai", extraOpts).map((s) => s.name);
+    assert.deepEqual(names, [
+      "invoke_agent pi",
+      "pi.turn",
+      "chat claude-sonnet-4",
+      "execute_tool bash",
+    ]);
+  }
+});
+
 test("chat span falls back to bare operation name when the model is unknown", () => {
   const tracer = recordingTracer();
   const tracker = new SpanTracker({
     tracer,
     captureContent: "metadata_only",
-    spanNaming: "genai",
     cwd: "/tmp/wd",
     sessionId: () => undefined,
   });
   tracker.startInteraction("hi");
   tracker.startLlmRequest(undefined);
   assert.equal(tracer.spans[1].name, "chat");
+  assert.equal(tracer.spans[1].attributes[OP], "chat");
+  assert.equal(tracer.spans[1].kind, SpanKind.CLIENT);
 });
 
-test("genai mode only adds attributes — it never drops or rewrites them", () => {
-  const legacy = run("legacy");
-  const genai = run("genai");
-  assert.equal(legacy.length, genai.length);
-  for (let i = 0; i < legacy.length; i++) {
-    // Every legacy attribute survives, byte-identical.
-    for (const [k, v] of Object.entries(legacy[i].attributes)) {
-      assert.equal(genai[i].attributes[k], v, `${legacy[i].name}.${k}`);
-    }
-    // The only additions are the two spec fields, plus provider on the
-    // chat span only (index 2: interaction, turn, llm, tool).
-    const extra = Object.keys(genai[i].attributes).filter(
-      (k) => !(k in legacy[i].attributes),
+test("pi.* attributes are unchanged by the span-naming removal", () => {
+  // Expected values were captured from the pre-removal tracker, where `legacy`
+  // and `genai` modes emitted identical pi.* attributes. Removing the mode
+  // changes span names and kinds only; every pi.* key and value stays.
+  const tracer = recordingTracer();
+  const tracker = new SpanTracker({
+    tracer,
+    captureContent: "full",
+    cwd: "/tmp/wd",
+    sessionId: () => "sess-1",
+  });
+  tracker.startInteraction("hello");
+  tracker.startTurn(0);
+  tracker.noteUserMessage("hello");
+  tracker.startLlmRequest("claude-sonnet-4", "anthropic");
+  tracker.noteAssistantMessage({
+    provider: "anthropic",
+    model: "claude-sonnet-4",
+    content: "ok",
+  });
+  tracker.startTool("call-1", "bash", { cmd: "ls" });
+  tracker.endTool("call-1", { isError: false, result: "out" });
+  tracker.endLlmRequest();
+  tracker.endTurn();
+  tracker.endInteraction();
+
+  const piAttrs = (s) =>
+    Object.fromEntries(
+      Object.entries(s.attributes)
+        .filter(([k]) => k.startsWith("pi."))
+        .sort(([a], [b]) => a.localeCompare(b)),
     );
-    const allowed =
-      i === 2 ? [OP, "gen_ai.agent.name", PROVIDER] : [OP, "gen_ai.agent.name"];
-    assert.deepEqual(
-      extra.filter((k) => !allowed.includes(k)),
-      [],
-    );
-    if (i === 2)
-      assert.ok(extra.includes(PROVIDER), "chat span must add provider");
-  }
+  assert.deepEqual(tracer.spans.map(piAttrs), [
+    {
+      "pi.cwd": "/tmp/wd",
+      "pi.session.id": "sess-1",
+      "pi.tool_count": 1,
+      "pi.turn_count": 1,
+      "pi.user_prompt": "hello",
+      "pi.user_prompt_length": 5,
+    },
+    { "pi.cwd": "/tmp/wd", "pi.session.id": "sess-1", "pi.turn_index": 0 },
+    { "pi.cwd": "/tmp/wd", "pi.session.id": "sess-1" },
+    {
+      "pi.cwd": "/tmp/wd",
+      "pi.session.id": "sess-1",
+      "pi.tool.call_id": "call-1",
+      "pi.tool.input": '{"cmd":"ls"}',
+      "pi.tool.is_error": false,
+      "pi.tool.name": "bash",
+      "pi.tool.output": "out",
+    },
+  ]);
 });
 
-// --- gen_ai.provider.name (genai chat spans only) -------------------------
+// --- gen_ai.provider.name (chat spans only) -------------------------------
 
-function newTracker(spanNaming = "genai", captureContent = "metadata_only") {
+function newTracker(captureContent = "metadata_only") {
   const tracer = recordingTracer();
   const tracker = new SpanTracker({
     tracer,
     captureContent,
-    spanNaming,
     cwd: "/tmp/wd",
     sessionId: () => "sess-1",
   });
@@ -209,7 +231,7 @@ test("provider set at span creation from the request-start value", () => {
 });
 
 test("response provider corrects/fills the request-start value before the metadata_only early return", () => {
-  const { tracer, tracker } = newTracker("genai", "metadata_only");
+  const { tracer, tracker } = newTracker("metadata_only");
   tracker.startInteraction("hi");
   tracker.startLlmRequest("m", "openai");
   tracker.noteAssistantMessage({ provider: "anthropic", content: "hi" });
@@ -254,8 +276,8 @@ test("neither request-start nor response provider known: attribute is omitted en
   assert.equal("gen_ai.provider.name" in tracer.spans[1].attributes, false);
 });
 
-test("legacy and implicit-default naming never set provider despite valid request/response providers", () => {
-  for (const explicitNaming of [true, false]) {
+test("provider is set without any naming option, and a removed legacy option cannot suppress it", () => {
+  for (const removedOption of [false, true]) {
     const tracer = recordingTracer();
     const opts = {
       tracer,
@@ -263,15 +285,13 @@ test("legacy and implicit-default naming never set provider despite valid reques
       cwd: "/tmp/wd",
       sessionId: () => "sess-1",
     };
-    // Implicit-default case omits spanNaming from opts entirely, rather than
-    // passing `undefined` through a defaulted parameter (which would silently
-    // re-trigger the "genai" default and defeat this assertion).
-    if (explicitNaming) opts.spanNaming = "legacy";
+    if (removedOption) opts.spanNaming = "legacy";
     const tracker = new SpanTracker(opts);
     tracker.startInteraction("hi");
     tracker.startLlmRequest("m", "openai");
+    assert.equal(tracer.spans[1].attributes[PROVIDER], "openai");
     tracker.noteAssistantMessage({ provider: "anthropic", content: "hi" });
-    assert.equal(tracer.spans[1].attributes[PROVIDER], undefined);
+    assert.equal(tracer.spans[1].attributes[PROVIDER], "anthropic");
   }
 });
 
@@ -335,7 +355,7 @@ test("an LLM request that errors before any response preserves the request-start
 
 test("provider metadata is present across capture modes (metadata_only, no_tool_content, full)", () => {
   for (const captureContent of ["metadata_only", "no_tool_content", "full"]) {
-    const { tracer, tracker } = newTracker("genai", captureContent);
+    const { tracer, tracker } = newTracker(captureContent);
     tracker.startInteraction("hi");
     tracker.startLlmRequest("m", "openai");
     tracker.noteAssistantMessage({ provider: "anthropic", content: "hi" });

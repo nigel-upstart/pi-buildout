@@ -1,3 +1,5 @@
+// Modified from upstream pi-otel 0.3.0: the removed `spanNaming` option is no
+// longer passed; spans always use the GenAI names.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { context as otelContext, trace } from "@opentelemetry/api";
@@ -33,7 +35,6 @@ test("registerShellPropagation overrides only active shell tools and injects the
   const tr = new SpanTracker({
     tracer,
     captureContent: "metadata_only",
-    spanNaming: "legacy",
     cwd: process.cwd(),
     sessionId: () => "sess",
   });
