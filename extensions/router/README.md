@@ -340,9 +340,10 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
   rather than as a field of `attempt_completed`.
 - **Persistence.** State is stored in `~/.pi/agent/router-circuit-breakers.json` (override with
-  `PI_ROUTER_CIRCUIT_STATE_PATH`). It is loaded at session start, and each write re-reads the file and merges per record
-  (newest change wins) before an atomic rename. A missing, corrupt, or foreign-schema file resets every circuit to
-  closed, and deleting the file resets the breakers manually. Writes are best-effort and never disable routing.
+  `PI_ROUTER_CIRCUIT_STATE_PATH`). It is loaded at session start and re-read before each turn is routed, and each write
+  re-reads the file and merges per record (newest change wins) before an atomic rename. A missing, corrupt, or
+  foreign-schema file resets every circuit to closed, and deleting the file resets the breakers manually. Writes are
+  best-effort and never disable routing.
 
 ## Cost-first endpoint ordering
 

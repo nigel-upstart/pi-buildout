@@ -5916,6 +5916,60 @@ describe("routerExtension", () => {
       assert.equal((await readCircuitFile(halfOpenPath))[0].state, "half_open");
     });
 
+    it("routes around a circuit another process opened after this session started", async () => {
+      const baseline = await freshRoute({
+        circuitStatePath: await circuitFile(),
+        sessionId: "circuit-shared-baseline",
+      });
+      const winner = baseline.decision.data.selection;
+      const path = await circuitFile();
+      const prompt = "Implement one bounded repository change";
+      const result = await runAdapterTurn({
+        classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+        classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+        models: standardRoutingModels(),
+        mode: "active",
+        prompt,
+        sessionId: "circuit-shared",
+        circuitStatePath: path,
+        now: () => T0 + 1_000,
+        prepareTurn: false,
+      });
+      // A sibling pi process trips the winning endpoint after this session loaded its circuits.
+      await writeFile(
+        path,
+        JSON.stringify({
+          schemaVersion: 1,
+          records: [
+            {
+              scope: "endpoint",
+              provider: winner.provider,
+              modelId: winner.modelId,
+              state: "open",
+              consecutiveFailures: 3,
+              tripCount: 1,
+              openedUntil: T0 + 60_000,
+              updatedAt: T0,
+              lastSignal: "rate_limit",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      await result.hooks.get("input")({ text: prompt, source: "interactive" }, result.ctx);
+      await result.hooks.get("before_agent_start")({ prompt, systemPrompt: "system", images: [] }, result.ctx);
+      const decision = result.events.findLast(({ kind }) => kind === "route_decision");
+      assert.notDeepEqual(
+        [decision.data.selection.provider, decision.data.selection.modelId],
+        [winner.provider, winner.modelId],
+      );
+      assert.ok(
+        decision.data.exclusions.some(
+          ({ candidate, code }) => candidate === `${winner.provider}/${winner.modelId}` && code === "circuit_open",
+        ),
+      );
+    });
+
     function circuitLeaseFixture({ circuitStatePath, now }) {
       const hooks = new Map();
       const appended = [];

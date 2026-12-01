@@ -13,6 +13,7 @@ import {
   advanceCircuits,
   circuitVerdict,
   classifyAvailabilitySignal,
+  mergeCircuitStores,
   recordCircuitFailure,
   recordCircuitSuccess,
 } from "./core/circuit-breaker.ts";
@@ -938,6 +939,19 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       // The in-memory state still protects this process; the file is rewritten on the next change.
     }
     for (const transition of update.transitions) await recordCircuitTransition(ctx, transition);
+  }
+
+  /**
+   * Merges circuits another process (a sibling session or a subagent child) recorded since this
+   * session last read the file. Best-effort; the merge keeps the newest change per record.
+   */
+  async function refreshCircuits(): Promise<void> {
+    try {
+      const disk = await readCircuitStore(circuitPath);
+      circuits = mergeCircuitStores(disk, circuits, clock());
+    } catch {
+      // Keep the in-memory view; it already protects this process.
+    }
   }
 
   /**
@@ -3077,6 +3091,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         pending.gate = { action: "new_task", reason: "hard boundary: post_push", hardBoundary: "post_push" };
       }
       lastUpstream = repository.upstream;
+      // Routing below reads the circuits synchronously, so pick up other processes' trips first.
+      await refreshCircuits();
+      if (superseded()) return;
       if (pending) {
         lastRoute = { boundaryReason: pending.gate.reason };
         await record(

@@ -1,7 +1,7 @@
 # Routing layer — implementation plan
 
-Status: **implemented and real-provider evaluated**. Deferred circuit-breaker and workflow-specific horizon work is
-tracked in [`future-work.md`](future-work.md).
+Status: **implemented and real-provider evaluated**. Deferred active health recovery and workflow-specific horizon work
+is tracked in [`future-work.md`](future-work.md).
 
 This is the execution plan for [`SPEC.md`](SPEC.md). The provenance and disposition of its historical design inputs are
 recorded in [`source-basis.md`](source-basis.md); every adopted requirement is restated in checked-in documents below.
@@ -93,7 +93,8 @@ fast paths avoid unnecessary classification without becoming broad lexical task 
 exactly one privacy-safe `classifier_invocation` request metric alongside the non-additive legacy `classifier_attempt`
 diagnostics, with optional bounded OTel annotations. The JSONL store serializes all append attempts, bounds each caller
 to 250 ms, fails active mode safe to shadow, and consumes late settlement without overtaking or retrying.
-Provider-adapter timeout normalization and endpoint circuit breakers remain deferred.
+Provider-adapter timeout normalization remains deferred. Cross-lease endpoint and provider circuit breakers are
+implemented in `extensions/router/core/circuit-breaker.ts` (#53); active health recovery probing is tracked in #54.
 
 ### 5. Evaluation and rollout gates
 
