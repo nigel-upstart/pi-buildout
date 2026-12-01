@@ -681,6 +681,7 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
           home: root,
           agentDir,
           input: `${JSON.stringify({ type: "get_commands" })}\n`,
+          env: { PI_EMPTY_SKILL_FIXTURE: "" },
         },
       );
       assert.equal(code, 0, stderr);
@@ -701,11 +702,30 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
     assert.deepEqual(await rpcSkills(["--no-skills", "--skill", skill]), ["skill:fixture"]);
 
     if (isAtLeast(version, "1.7.0")) {
-      // A persisted bad file URL must not prevent an otherwise valid skill or RPC startup.
-      await writeJson(join(agentDir, "skills.json"), {
-        enabled: ["file:///bad%ZZ", pathToFileURL(join(skill, "SKILL.md")).href],
-      });
+      // Bad and empty paths must not activate the checkout or stop an otherwise valid skill.
+      await writeSkill(cwd, "project", "should not load from an empty expansion");
+      const malformedPath = "file:///bad%ZZ";
+      const blankPath = "$PI_EMPTY_SKILL_FIXTURE";
+      const validPath = pathToFileURL(join(skill, "SKILL.md")).href;
+      const skillsConfig = join(agentDir, "skills.json");
+      await writeJson(skillsConfig, { enabled: [malformedPath, blankPath, validPath] });
       assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
+
+      const mutate = (...args) =>
+        runPatchedCli(patchedPackage, ["skills", ...args, "--global"], {
+          agentDir,
+          cwd,
+          home: root,
+          env: { PI_EMPTY_SKILL_FIXTURE: "" },
+        });
+      const add = await mutate("add", "fixture");
+      assert.equal(add.code, 0, add.stderr);
+      const reject = await mutate("add", blankPath);
+      assert.equal(reject.code, 1, reject.stderr);
+      assert.match(reject.stderr, /expands to an empty string/u);
+      const remove = await mutate("remove", malformedPath);
+      assert.equal(remove.code, 0, remove.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [blankPath, validPath, "fixture"]);
 
       // Repository activation follows the remote; a trust decision belongs to this checkout.
       // `tools/` here is deliberately outside Pi's ordinary trust-requiring resource directories.
