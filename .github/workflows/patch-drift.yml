@@ -53,18 +53,25 @@ jobs:
       # one the development dependencies pin.
       - name: Regenerate every version's patch and compare against the committed artifacts
         run: npm run patches:check
-      - name: Install isolated Pi 1.6.0 runtime fixture
+      - name: Verify Pi 1.6.0 and 1.7.0 catalog, activation, CLI, and bundled entrypoints
         run: |
-          npm install --prefix "$RUNNER_TEMP/pi-skills-test" --ignore-scripts --no-audit --no-fund \
-            --registry=https://registry.npmjs.org/ @earendil-works/pi-coding-agent@1.6.0
-          # The fixture finder requires a node_modules directory at the package root; npm may hoist all dependencies.
-          package="$RUNNER_TEMP/pi-skills-test/node_modules/@earendil-works/pi-coding-agent"
-          if [ ! -d "$package/node_modules" ]; then
-            ln -s "$RUNNER_TEMP/pi-skills-test/node_modules" "$package/node_modules"
-          fi
-      - name: Verify Pi 1.6.0 catalog, activation, CLI, and bundled entrypoints
-        env:
-          PI_SKILLS_TEST_PACKAGES: ${{ runner.temp }}/pi-skills-test/node_modules/@earendil-works/pi-coding-agent
-        run: >-
-          node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs
-          scripts/skills-patch-entrypoint.test.mjs
+          for version in 1.6.0 1.7.0; do
+            prefix="$RUNNER_TEMP/pi-skills-test-$version"
+            npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
+              --registry=https://registry.npmjs.org/ "@earendil-works/pi-coding-agent@$version"
+            # npm may hoist all dependencies; the fixture finder expects node_modules at the package root.
+            modules="$prefix/node_modules"
+            package="$modules/@earendil-works/pi-coding-agent"
+            if [ ! -d "$package/node_modules" ]; then
+              ln -s "$modules" "$package/node_modules"
+            fi
+            export PI_SKILLS_TEST_PACKAGES="${PI_SKILLS_TEST_PACKAGES:+$PI_SKILLS_TEST_PACKAGES:}$package"
+            # Runtime tests may skip absent versions locally, but both CI fixtures must match their baselines.
+            node --input-type=module - "$version" <<'JS'
+          import { findCleanPackage } from './scripts/skills-patch-packages.mjs';
+          const { problem } = await findCleanPackage(process.argv[2]);
+          if (problem) throw new Error(problem);
+          JS
+          done
+          node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs \
+            scripts/skills-patch-entrypoint.test.mjs

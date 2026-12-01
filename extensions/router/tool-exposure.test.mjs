@@ -4,7 +4,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 
-it("Pi 1.3.0 prepares a custom start and preserves the lifecycle-selected tool set", async () => {
+it("Pi 1.6.0 prepares a custom start and preserves the lifecycle-selected tool set", async () => {
   const requests = [];
   const triggers = [];
   let executions = 0;

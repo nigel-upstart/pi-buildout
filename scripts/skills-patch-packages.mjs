@@ -4,23 +4,23 @@
  * The repository's development dependency pins one pi version (see `package.json`), but the patch tests run
  * for every version with an overlay. A test for another version needs an unpatched package of exactly that
  * version. Candidates are searched in order: directories in `PI_SKILLS_TEST_PACKAGES`, a list separated by the
- * platform path delimiter (`:` on POSIX); the pinned development dependency; then every root development
- * dependency that aliases `npm:@earendil-works/pi-coding-agent@<version>`, such as `pi-coding-agent-0.87.1`.
- * Each directory must contain pi's `package.json`, `dist/`, `docs/`, and a resolvable `node_modules/` (a
- * symlink is fine). Tests only read these directories; they copy what they patch into temporary trees.
+ * platform path delimiter (`:` on POSIX), then the pinned development dependency.
+ * Runtime tests need a resolvable `node_modules/` (a symlink is fine). Tests only read these directories;
+ * they copy what they patch into temporary trees.
  *
  * A version with no matching clean package is skipped with the reason, never silently passed.
  */
 
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { sortVersions } from "./build-pi-patch.mjs";
 
 export const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+export const minimumPatchVersion = "1.6.0";
 
 /** Every version that has both an authored overlay and committed patch artifacts. */
 export function patchVersions() {
@@ -59,25 +59,7 @@ function candidatePackageRoots() {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => resolve(entry));
-  return [
-    ...configured,
-    join(repositoryRoot, "node_modules", "@earendil-works", "pi-coding-agent"),
-    ...aliasedPackageRoots(),
-  ];
-}
-
-const PI_PACKAGE_ALIAS_PREFIX = "npm:@earendil-works/pi-coding-agent@";
-
-/**
- * Clean packages installed through npm aliases in the root development dependencies, such as
- * `"pi-coding-agent-0.87.1": "npm:@earendil-works/pi-coding-agent@0.87.1"`. They keep a patched version's
- * runtime tests running after the main development dependency moves to a version without a patch.
- */
-function aliasedPackageRoots() {
-  const manifest = JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"));
-  return Object.entries(manifest.devDependencies ?? {})
-    .filter(([, specifier]) => typeof specifier === "string" && specifier.startsWith(PI_PACKAGE_ALIAS_PREFIX))
-    .map(([alias]) => join(repositoryRoot, "node_modules", ...alias.split("/")));
+  return [...configured, join(repositoryRoot, "node_modules", "@earendil-works", "pi-coding-agent")];
 }
 
 /**

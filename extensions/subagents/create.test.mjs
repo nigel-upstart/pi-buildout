@@ -40,7 +40,6 @@ const fixture = {
 Reflect.set(globalThis, fixtureKey, fixture);
 const mocks = {
   "@earendil-works/pi-ai/compat": `
-    export { StringEnum } from '@earendil-works/pi-ai/compat';
     const f = globalThis[${JSON.stringify(fixtureKey)}];
     export async function completeSimple(model, context) {
       f.utilityPrompts.push(JSON.stringify(context));
