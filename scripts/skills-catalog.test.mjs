@@ -74,9 +74,10 @@ function testEnvironment(overrides = {}) {
   return env;
 }
 
-async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.HOME, input, env = {} }) {
+async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.HOME, input, env = {}, rpc = false }) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [join(target, "dist", "bundle", "cli.js"), ...args], {
+    const entrypoint = rpc ? "rpc-entry.js" : "cli.js";
+    const child = spawn(process.execPath, [join(target, "dist", "bundle", entrypoint), ...args], {
       cwd,
       env: testEnvironment({
         ...(home === undefined ? {} : { HOME: home }),
@@ -633,6 +634,51 @@ for (const version of patchVersions()) {
 /** True when `version` is `minimum` or newer. */
 function isAtLeast(version, minimum) {
   return sortVersions([version, minimum])[0] === minimum;
+}
+
+for (const version of patchVersions().filter((version) => isAtLeast(version, "1.6.0"))) {
+  test(`pi ${version}: the published RPC entrypoint lists only activated skill commands`, async (t) => {
+    const { packageRoot, problem } = await findCleanPackage(version);
+    if (packageRoot === undefined) {
+      t.skip(problem);
+      return;
+    }
+
+    const root = await mkdtemp(join(tmpdir(), "pi-skills-rpc-"));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const patchedPackage = join(root, "package");
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    await copyPackage(packageRoot, patchedPackage, patchDirectoryFor(version));
+    const skill = join(agentDir, "skills", "fixture");
+    await writeSkill(skill, "fixture", "listed only when activated");
+
+    async function rpcSkills(args) {
+      const { code, stdout, stderr } = await runPatchedCli(patchedPackage, ["--no-session", ...args], {
+        rpc: true,
+        cwd,
+        home: root,
+        agentDir,
+        input: `${JSON.stringify({ type: "get_commands" })}\n`,
+      });
+      assert.equal(code, 0, stderr);
+      const response = stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find((message) => message.type === "response" && message.command === "get_commands");
+      assert.equal(response?.success, true, stdout || stderr);
+      return response.data.commands.filter((command) => command.source === "skill").map((command) => command.name);
+    }
+
+    assert.deepEqual(await rpcSkills([]), []);
+    await writeJson(join(agentDir, "skills.json"), { enabled: ["fixture"] });
+    assert.deepEqual(await rpcSkills([]), ["skill:fixture"]);
+    assert.deepEqual(await rpcSkills(["--no-skills"]), []);
+    assert.deepEqual(await rpcSkills(["--no-skills", "--skill", skill]), ["skill:fixture"]);
+  });
 }
 
 /**

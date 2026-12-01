@@ -788,6 +788,22 @@ Intentionally not adopted: upstream's removal of Pi 1.0.4, its generated skill-m
 skill-loading policy, or unrelated 1.6.0 runtime behavior. All historical supported patches, manual internal publishing,
 router/OTel, and development pins remain unchanged; no source checkout or bundled chunks are vendored.
 
+## Pi 1.7.0 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.7.0` (MIT), <https://github.com/earendil-works/pi>
+- Upstream revision: `fb0fe823539f6d04850f6e34748c01f01f212e1f` (`v1.7.0`)
+- Inputs: release source archive verified against the published `SHA256SUMS`; npm tarball pinned by SHA-256 and registry
+  integrity
+- Prior implementation and related work reviewed: MIT-licensed <https://github.com/zew1me/pi-buildout> at
+  `8250d571f6346e6ee2788ea0ffd2c1a452d30cd1` and its directory-scope PR
+  [#91](https://github.com/zew1me/pi-buildout/pull/91) at `b64ac9421a2234bee15d7706b4615334e1837a3f`
+
+The [integration patch](pi-overlay/versions/1.7.0/integration.patch) contains modified code and documentation from Pi
+1.7.0: loader, command registration, CLI and TUI dispatch, and the skills guide. The port follows the previously
+attributed 1.6.0 patch structure and reuses this fork's shared overlay and CLI/RPC wrappers. The generated npm runtime
+patch is rebuilt against the pinned clean release; the upstream MIT notice remains in `LICENSE`. The port does not adopt
+Pi's automatic catalog activation, upstream's directory-scope proposal, or changes to earlier patch versions.
+
 ## Pi `/skills` TypeScript overlay
 
 - Source: `@earendil-works/pi-coding-agent@0.85.1`, `@earendil-works/pi-coding-agent@0.87.1`,
