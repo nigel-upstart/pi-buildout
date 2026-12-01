@@ -138,21 +138,23 @@ What this means for the cap:
   A chat span carries it twice, and `gen_ai.input.messages` reaches the cap in any long session because it holds the
   whole conversation. By default the SDK's `BatchSpanProcessor` sends up to 512 spans per request and flushes every 5
   seconds. The exporter also does not compress unless `OTEL_EXPORTER_OTLP_COMPRESSION` is set.
-  At the 20 MiB limit, one request can hold this many tool spans that all reach the cap:
+  The table shows the most tool spans that reach the cap which fit in one request under the 20 MiB limit. It counts
+  attribute values only, so the real number is lower once OTLP encoding and the other spans in the batch are added.
 
-  | Cap | Tool spans that reach the cap, per request |
+  | Cap | Tool spans that reach the cap, per request (at most) |
   | --- | --- |
   | 60 KiB (default) | 85 |
-  | 256 KiB | 20 |
-  | 1 MiB | 5 |
+  | 256 KiB | 19 |
+  | 1 MiB | 4 |
 
   Compression does not help, because the limit applies after decompression. Over gRPC the limit is 4 MiB, so the
-  60 KiB default allows 17.
+  60 KiB default allows at most 17.
 - **Content goes only on spans.** Log records carry only short lifecycle messages, so Datadog's log-size limits do not
   affect this setting.
 
 A deployment that exports to a different collector, or one that needs full values in the S3 archive, can still raise
-`otel.maxAttributeBytes`. It should keep 4 × cap × (tool spans per 5 seconds) under that receiver's request limit.
+`otel.maxAttributeBytes`. The content of every span exported in one 5-second batch, plus encoding overhead, needs to
+stay under that receiver's request limit. That content is up to 4 × cap per tool span and 2 × cap per chat span.
 
 ## Metrics and identity
 
