@@ -214,15 +214,18 @@ test("real Pi sends Fast hints and samples per selection only before the cutoff"
     "Codex Fast transport (fixture-next): http: model=fixture-next;tier=priority",
   ]);
 
-  // Cross the deadline during a WebSocket response. The next turn must use a new handshake and preserve user headers.
+  // Cross the deadline during a WebSocket response; let Pi reuse the socket but stop overriding new bodies.
   session.agent.transport = "websocket";
   await session.setModel(fastModel);
   await prompt();
   assert.equal(globalThis.fetch, originalFetch, "expiry restores the original transport");
   assert.equal(globalThis.WebSocket, socketConstructor);
-  assert.equal(sockets[0]?.readyState, 3, "the hinted socket is retired after its response");
   await prompt();
   assert.deepEqual(socketTiers, ["priority", undefined]);
+  assert.deepEqual(socketHints, [hint], "expiry does not force the cached socket closed");
+  sockets[0]?.close(); // Simulate Pi replacing the socket later.
+  await prompt();
+  assert.deepEqual(socketTiers, ["priority", undefined, undefined]);
   assert.deepEqual(socketHints, [hint, "model=stale;tier=default"]);
   assert.deepEqual(await samples(), [sample("default"), sample(null), sample("priority", nextModel.id)]);
   assert.equal(notifications.length, 3);
@@ -236,40 +239,6 @@ test("loading at or after the cutoff registers no handlers", (t) => {
   now.mock.mockImplementation(() => cutoff + 1);
   codexFast(pi);
   assert.equal(on.mock.callCount(), 0);
-});
-
-test("expiry restores both transports even while the session is idle", (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: cutoff - 10 });
-  const previousTrace = process.env.PI_CODEX_FAST_TRACE;
-  process.env.PI_CODEX_FAST_TRACE = "1";
-  const originalFetch = globalThis.fetch;
-  const originalSocket = globalThis.WebSocket;
-  /** @type {Map<string, () => void>} */
-  const handlers = new Map();
-  const pi = /** @type {import('@earendil-works/pi-coding-agent').ExtensionAPI} */ (
-    /** @type {unknown} */ ({
-      /** @param {string} event @param {() => void} handler */
-      on(event, handler) {
-        handlers.set(event, handler);
-      },
-    })
-  );
-  try {
-    codexFast(pi);
-    const start = /** @type {((event: object, ctx: object) => void) | undefined} */ (handlers.get("session_start"));
-    assert.ok(start);
-    start({}, {});
-    t.mock.timers.tick(9);
-    assert.notEqual(globalThis.fetch, originalFetch);
-    assert.notEqual(globalThis.WebSocket, originalSocket);
-    t.mock.timers.tick(1);
-    assert.equal(globalThis.fetch, originalFetch);
-    assert.equal(globalThis.WebSocket, originalSocket);
-  } finally {
-    handlers.get("session_shutdown")?.();
-    if (previousTrace === undefined) delete process.env.PI_CODEX_FAST_TRACE;
-    else process.env.PI_CODEX_FAST_TRACE = previousTrace;
-  }
 });
 
 test("WebSocket handshake trace sees the hint, ignores other endpoints, and restores the constructor", (t) => {

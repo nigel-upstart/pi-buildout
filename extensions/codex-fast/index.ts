@@ -1,4 +1,3 @@
-import { closeOpenAICodexWebSocketSessions } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Transport } from "./transport-trace.ts";
 import { traceCodexTransport } from "./transport-trace.ts";
@@ -8,7 +7,6 @@ const api = "openai-codex-responses";
 const requestedServiceTier = "priority";
 const routingHintHeader = "x-codex-routing-hint";
 const expiresAt = Date.parse("2026-12-08T00:00:00Z");
-const maxTimerDelay = 2_147_483_647;
 const terminalEvents = new Set(["response.completed", "response.done", "response.incomplete"]);
 
 type Selection = { model: string; recorded: boolean };
@@ -37,16 +35,11 @@ export default function codexFast(pi: ExtensionAPI): void {
 
   let selection: Selection | undefined;
   let pending: Sample | undefined;
-  let hintedSessionId: string | undefined;
-  let turnInProgress = false;
   let stopTrace: (() => void) | undefined;
-  let traceTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
   const traceEnabled = process.env.PI_CODEX_FAST_TRACE === "1";
 
   function cleanupTrace(): void {
-    clearTimeout(traceTimer);
-    traceTimer = undefined;
     stopTrace?.();
     stopTrace = undefined;
   }
@@ -61,13 +54,6 @@ export default function codexFast(pi: ExtensionAPI): void {
     return false;
   }
 
-  function scheduleTraceExpiry(): void {
-    if (!isActive()) return;
-    // Node clamps timeouts above this limit to one millisecond.
-    traceTimer = setTimeout(scheduleTraceExpiry, Math.min(maxTimerDelay, Math.max(1, expiresAt - Date.now())));
-    traceTimer.unref();
-  }
-
   function observeSelection(model: ExtensionContext["model"]): Selection | undefined {
     if (!isCodexModel(model)) selection = undefined;
     else if (selection?.model !== model.id) selection = { model: model.id, recorded: false };
@@ -78,7 +64,6 @@ export default function codexFast(pi: ExtensionAPI): void {
     if (!isActive()) return;
     selection = undefined;
     pending = undefined;
-    turnInProgress = false;
     observeSelection(ctx.model);
     if (!traceEnabled || stopTrace) return;
     stopTrace = traceCodexTransport(routingHintHeader, (kind, actual) => {
@@ -90,42 +75,16 @@ export default function codexFast(pi: ExtensionAPI): void {
         status: actual === expected ? "matched" : actual === null ? "missing" : "different",
       };
     });
-    scheduleTraceExpiry();
   });
 
-  function retireHintedSocket(): void {
-    if (hintedSessionId === undefined) return;
-    closeOpenAICodexWebSocketSessions(hintedSessionId);
-    hintedSessionId = undefined;
-  }
-
-  pi.on("session_shutdown", () => {
-    cleanupTrace();
-    retireHintedSocket();
-  });
+  pi.on("session_shutdown", cleanupTrace);
 
   pi.on("model_select", ({ model }) => {
     if (isActive()) observeSelection(model);
   });
 
-  pi.on("turn_start", () => {
-    turnInProgress = isActive();
-    if (!turnInProgress) retireHintedSocket();
-  });
-
-  pi.on("cache_warming_decision", () => {
-    if (hintedSessionId !== undefined && !isActive()) return { action: "stop" };
-  });
-
-  pi.on("before_provider_headers", ({ headers }, { model, sessionManager }) => {
-    if (!isCodexModel(model)) return;
-    if (!isActive()) {
-      // An already-started cache warm can overlap a live response. The pool cleanup
-      // closes busy sockets too, so let the turn boundary retire it in that case.
-      if (!turnInProgress) retireHintedSocket();
-      return;
-    }
-    hintedSessionId = sessionManager.getSessionId();
+  pi.on("before_provider_headers", ({ headers }, { model }) => {
+    if (!isActive() || !isCodexModel(model)) return;
 
     // Use one canonical key even when another configuration supplied a differently cased hint.
     for (const name of Object.keys(headers)) {
@@ -150,11 +109,7 @@ export default function codexFast(pi: ExtensionAPI): void {
   });
 
   pi.on("turn_end", ({ message, entries }, ctx) => {
-    turnInProgress = false;
-    if (!isActive()) {
-      retireHintedSocket();
-      return;
-    }
+    if (!isActive()) return;
     const sample = pending;
     pending = undefined;
     if (!sample || message.role !== "assistant") return;

@@ -62,10 +62,11 @@ sets `service_tier: "priority"` in the request and `x-codex-routing-hint: model=
 `models.json` change or environment variable is needed. The hint goes on SSE requests and new WebSocket handshakes; an
 already-open socket keeps its original handshake headers, so restart Pi to test the change.
 
-The regular installer leaves Fast off. The extension automatically disables at **00:00 UTC on December 8, 2026**,
-including in sessions already running. From then on it adds no routing hints, body overrides, UI notices, or JSONL
-samples, and removes its transport trace. Requests already in flight are not rewritten. To stop earlier, exit the
-Fast-enabled session and launch Pi without the flag.
+The regular installer leaves Fast off. The extension checks for its **December 8, 2026 at 00:00 UTC** cutoff on load and
+on the next relevant event in an open session. After the cutoff it adds no routing hints, body overrides, UI notices, or
+JSONL samples and stops its transport trace. It does not interrupt in-flight requests or close open WebSockets: a reused
+socket may still carry its original handshake hint until Pi replaces it. To stop earlier, exit the Fast-enabled session
+and launch Pi without the flag.
 
 On Pi 1.3.0 or later, Fast adds one `codex-fast-service-tier` custom entry to Pi's session JSONL after the first turn
 that requests priority for each Codex model selection. Subsequent turns with the same selection do not add entries.
