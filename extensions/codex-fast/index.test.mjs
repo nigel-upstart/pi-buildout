@@ -12,11 +12,12 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import codexFast from "./index.ts";
+import { traceCodexTransport } from "./transport-trace.ts";
 
 const codex = "openai-codex";
 const modelId = "fixture";
 const entryType = "codex-fast-service-tier";
-const baseUrl = "https://codex-fast.invalid";
+const baseUrl = "https://chatgpt.com";
 
 /** @param {string | undefined} tier @param {string} type */
 function streamResponse(tier, type) {
@@ -29,11 +30,23 @@ function streamResponse(tier, type) {
 }
 
 /** @param {string | null} reportedServiceTier */
-function sample(reportedServiceTier) {
-  return { provider: codex, model: modelId, requestedServiceTier: "priority", reportedServiceTier };
+function sample(reportedServiceTier, model = modelId) {
+  return {
+    provider: codex,
+    model,
+    requestedServiceTier: "priority",
+    reportedServiceTier,
+    transport: { kind: "http", routingHint: `model=${model};tier=priority`, status: "matched" },
+  };
 }
 
-test("real Pi writes one Fast sample per selection and preserves the provider-reported tier", async (t) => {
+test("real Pi sends Fast body and routing hints, and records one sample per selection", async (t) => {
+  const previousTrace = process.env.PI_CODEX_FAST_TRACE;
+  process.env.PI_CODEX_FAST_TRACE = "1";
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.PI_CODEX_FAST_TRACE;
+    else process.env.PI_CODEX_FAST_TRACE = previousTrace;
+  });
   const cwd = await mkdtemp(join(tmpdir(), "pi-codex-fast-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const loader = new DefaultResourceLoader({
@@ -64,9 +77,10 @@ test("real Pi writes one Fast sample per selection and preserves the provider-re
   const claims = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }));
   runtime.registerProvider(codex, {
     api: "openai-codex-responses",
-    baseUrl,
+    baseUrl: `${baseUrl}/backend-api`,
     apiKey: `fixture.${claims.toString("base64")}.fixture`,
-    models: [model],
+    headers: { "X-Codex-Routing-Hint": "model=stale;tier=default", "x-fixture-keep": "keep" },
+    models: [model, { ...model, id: "fixture-next" }],
   });
   runtime.registerProvider("fixture-openai", {
     api: "openai-responses",
@@ -76,10 +90,13 @@ test("real Pi writes one Fast sample per selection and preserves the provider-re
   });
   const fastModel = runtime.getModel(codex, modelId);
   const otherModel = runtime.getModel("fixture-openai", modelId);
-  assert.ok(fastModel && otherModel);
+  const nextModel = runtime.getModel(codex, "fixture-next");
+  assert.ok(fastModel && otherModel && nextModel);
 
   /** @type {unknown[]} */
   const requestedTiers = [];
+  /** @type {(string | null)[]} */
+  const routingHints = [];
   /** @type {typeof fetch} */
   const mockFetch = async (input, init) => {
     const request = new Request(input, init);
@@ -90,6 +107,8 @@ test("real Pi writes one Fast sample per selection and preserves the provider-re
         : await request.text();
     const payload = JSON.parse(body);
     requestedTiers.push(payload.service_tier);
+    routingHints.push(request.headers.get("x-codex-routing-hint"));
+    if (payload.service_tier) assert.equal(request.headers.get("x-fixture-keep"), "keep");
     const tier = ["default", "priority", "default", undefined, "priority"][requestedTiers.length - 1];
     return streamResponse(tier, requestedTiers.length === 5 ? "response.done" : "response.completed");
   };
@@ -108,7 +127,14 @@ test("real Pi writes one Fast sample per selection and preserves the provider-re
     noTools: "all",
   });
   t.after(() => session.dispose());
-  await session.bindExtensions({});
+  /** @type {string[]} */
+  const notifications = [];
+  const uiContext = /** @type {import('@earendil-works/pi-coding-agent').ExtensionUIContext} */ ({
+    notify(message) {
+      notifications.push(message);
+    },
+  });
+  await session.bindExtensions({ uiContext });
 
   const prompt = async () => {
     await session.prompt("fixture prompt");
@@ -137,9 +163,54 @@ test("real Pi writes one Fast sample per selection and preserves the provider-re
   await session.setModel(fastModel);
   await prompt();
   assert.deepEqual(await samples(), [sample("default"), sample(null)], "missing tier stays unknown on reselection");
-  await session.setModel(otherModel);
-  await session.setModel(fastModel);
+  await session.setModel(nextModel);
   await prompt();
-  assert.deepEqual(await samples(), [sample("default"), sample(null), sample("priority")]);
+  assert.deepEqual(await samples(), [sample("default"), sample(null), sample("priority", nextModel.id)]);
   assert.deepEqual(requestedTiers, ["priority", "priority", undefined, "priority", "priority"]);
+  const hint = "model=fixture;tier=priority";
+  assert.deepEqual(routingHints, [hint, hint, null, hint, "model=fixture-next;tier=priority"]);
+  assert.deepEqual(notifications, [
+    `Codex Fast transport (fixture): http: ${hint}`,
+    `Codex Fast transport (fixture): http: ${hint}`,
+    "Codex Fast transport (fixture-next): http: model=fixture-next;tier=priority",
+  ]);
+});
+
+test("WebSocket handshake trace sees the hint, ignores other endpoints, and restores the constructor", (t) => {
+  class FakeSocket {
+    /** @param {string} url @param {{headers: Record<string, string>}} options */
+    constructor(url, options) {
+      this.url = url;
+      this.options = options;
+    }
+  }
+  const original = globalThis.WebSocket;
+  const fake = /** @type {typeof WebSocket} */ (/** @type {unknown} */ (FakeSocket));
+  globalThis.WebSocket = fake;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  const header = "x-codex-routing-hint";
+  const hint = "model=fixture;tier=priority";
+  /** @type {unknown[]} */
+  const seen = [];
+  const stop = traceCodexTransport(header, (kind, value) => {
+    seen.push({ kind, value });
+  });
+  try {
+    const options = { headers: { [header]: hint, Authorization: "fixture-not-for-trace" } };
+    const url = "wss://chatgpt.com/backend-api/codex/responses";
+    const socket = Reflect.construct(globalThis.WebSocket, [url, options]);
+    assert.ok(socket instanceof FakeSocket);
+    assert.equal(socket.options, options, "trace forwards the handshake options unchanged");
+    Reflect.construct(globalThis.WebSocket, ["wss://other.invalid/backend-api/codex/responses", options]);
+    Reflect.construct(globalThis.WebSocket, [url, { headers: {} }]);
+    assert.deepEqual(seen, [
+      { kind: "websocket", value: hint },
+      { kind: "websocket", value: null },
+    ]);
+  } finally {
+    stop();
+  }
+  assert.equal(globalThis.WebSocket, fake);
 });

@@ -1167,13 +1167,17 @@ the existing Node test runner remains in place.
   [v1.7.0](https://github.com/earendil-works/pi/tree/v1.7.0) (`fb0fe823539f6d04850f6e34748c01f01f212e1f`).
 - Source: OpenAI's public Responses API [create reference][codex-responses-create] and [streaming event
   reference][codex-responses-events]. Live documentation; no revision or code license was stated.
+- Source: [OpenAI Codex](https://github.com/openai/codex), Apache-2.0, reviewed at
+  `6b991972c5b539198dcea9bac4fc14e57559c3af` and [PR #37345](https://github.com/openai/codex/pull/37345). The CLI's
+  `x-codex-routing-hint` name, model/tier format, and use on HTTP and WebSocket handshakes informed the extension's
+  header. No Rust code, credential handling, or networking implementation was copied.
 
-The extension uses Pi's request transformation before transport selection and the raw `provider_stream_event` hook
-before response normalization on both Codex transports. Pi's `debug-provider` example demonstrates capturing stream
-events as custom session entries; this extension uses a `turn_end` custom entry for tier metadata only, not the raw
-stream or an OpenTelemetry exporter. The OpenAI reference specifies that the response tier can differ from the request
-and that `response.completed` carries the response object. This is API use with original code; no source was copied.
-Provider registration, OAuth, header assembly, and transport selection remain with Pi.
+The extension uses Pi's header and body transformation hooks before transport selection and the raw
+`provider_stream_event` hook before response normalization on both Codex transports. Pi's `debug-provider` example
+demonstrates capturing stream events as custom session entries; this extension uses a `turn_end` custom entry for tier
+metadata only, not the raw stream or an OpenTelemetry exporter. The OpenAI reference specifies that the response tier
+can differ from the request and that `response.completed` carries the response object. This is API use with original
+code; no source was copied. Provider registration, OAuth, core header assembly, and transport selection remain with Pi.
 
 [codex-responses-create]: https://developers.openai.com/api/reference/resources/responses/methods/create
 [codex-responses-events]: https://developers.openai.com/api/reference/resources/responses/streaming-events
