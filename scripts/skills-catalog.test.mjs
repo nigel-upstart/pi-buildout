@@ -728,14 +728,23 @@ for (const version of patchVersions().filter((version) => isAtLeast(version, "1.
       assert.equal(remove.code, 0, remove.stderr);
       assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [blankPath, validPath, "fixture"]);
 
+      const legacyDollarSkill = join(root, "cost$$");
+      await writeSkill(legacyDollarSkill, "legacy-dollar", "an existing unescaped path");
+      const { enabled: enabledBeforeDollarTest } = JSON.parse(await readFile(skillsConfig, "utf8"));
+      await writeJson(skillsConfig, { enabled: [...enabledBeforeDollarTest, legacyDollarSkill] });
       const dollarSkill = join(root, "$PI_DOLLAR_SKILL_FIXTURE");
       await writeSkill(dollarSkill, "literal-dollar", "file URL with a literal dollar sign");
       const dollarUrl = pathToFileURL(join(dollarSkill, "SKILL.md")).href.replaceAll("$", "%24");
       const addLiteral = await mutate("add", dollarUrl);
       assert.equal(addLiteral.code, 0, addLiteral.stderr);
-      assert.deepEqual((await rpcSkills([])).sort(), ["skill:fixture", "skill:literal-dollar"]);
+      assert.deepEqual((await rpcSkills([])).sort(), ["skill:fixture", "skill:legacy-dollar", "skill:literal-dollar"]);
       const removeLiteral = await mutate("remove", dollarUrl);
       assert.equal(removeLiteral.code, 0, removeLiteral.stderr);
+      assert.deepEqual(JSON.parse(await readFile(skillsConfig, "utf8")).enabled, [
+        ...enabledBeforeDollarTest,
+        legacyDollarSkill,
+      ]);
+      await writeJson(skillsConfig, { enabled: enabledBeforeDollarTest });
 
       const { InteractiveMode } = await import(
         pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
