@@ -1,3 +1,5 @@
+// Modified from upstream pi-otel 0.3.0: the removed `spanNaming` option is no
+// longer passed; spans always use the GenAI names.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SpanTracker } from "../dist/spans.js";
@@ -32,7 +34,6 @@ function tracker() {
   const tr = new SpanTracker({
     tracer: t,
     captureContent: "metadata_only",
-    spanNaming: "legacy",
     cwd: "/tmp/wd",
     sessionId: () => "sess-1",
   });
@@ -47,7 +48,7 @@ test("normal path: before_provider_request span carries no synthesized marker", 
   assert.equal(tr.hasOpenLlmRequest(), true);
   tr.endLlmRequest();
   assert.equal(tr.hasOpenLlmRequest(), false);
-  const llm = t.spans.find((s) => s.name === "pi.llm_request");
+  const llm = t.spans.find((s) => s.attributes["gen_ai.operation.name"] === "chat");
   assert.equal(llm.attributes[SYNTH], undefined);
 });
 
@@ -57,7 +58,7 @@ test("fallback path: message_start-opened span is tagged synthesized", () => {
   tr.startLlmRequest("vertex-model", "google-vertex", { synthesized: true });
   tr.setLlmAttrs({ "gen_ai.usage.input_tokens": 12 });
   tr.endLlmRequest();
-  const llm = t.spans.find((s) => s.name === "pi.llm_request");
+  const llm = t.spans.find((s) => s.attributes["gen_ai.operation.name"] === "chat");
   assert.equal(llm.attributes[SYNTH], true);
   assert.equal(llm.attributes["gen_ai.request.model"], "vertex-model");
   assert.equal(llm.attributes["gen_ai.usage.input_tokens"], 12);
@@ -71,7 +72,7 @@ test("hasOpenLlmRequest lets the handler skip the fallback when a span is alread
     tr.startLlmRequest("m1", "openai", { synthesized: true });
   }
   tr.endLlmRequest();
-  const llms = t.spans.filter((s) => s.name === "pi.llm_request");
+  const llms = t.spans.filter((s) => s.attributes["gen_ai.operation.name"] === "chat");
   assert.equal(llms.length, 1);
   assert.equal(llms[0].attributes[SYNTH], undefined);
 });

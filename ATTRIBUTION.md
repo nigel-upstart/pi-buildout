@@ -1033,6 +1033,16 @@ the configured endpoint's own host (rejecting non-HTTP schemes and unbracketing 
 a dashboard that actually came up. It also resets the session-start bookkeeping across session transitions and marks a
 failed LLM request's span, both of which upstream omits.
 
+Span naming (2026-12-01, [#45](https://github.com/nigel-upstart/pi-buildout/issues/45)): upstream's dual `legacy` /
+`genai` span-naming mode is removed. The fork no longer has the `SpanNaming` type, the `otel.spanNaming` setting, the
+`PI_OTEL_SPAN_NAMING` variable, or the `pi.interaction` / `pi.llm_request` / `pi.tool.{tool}` span names. It emits the
+GenAI names, `gen_ai.operation.name`, and the spec `SpanKind` unconditionally, and keeps upstream's `pi.turn` span and
+every `pi.*` attribute. This deletes upstream behavior rather than extending it, so it widens the fork's divergence from
+`bf00f530`. `spans.ts`, `attrs.ts`, `config.ts`, and `index.ts` no longer diff cleanly against upstream around span
+creation, and a future rebase must drop upstream's naming switch again. The upstream `test/spans.test.js` assertions
+that proved `legacy` output byte-identical, and `genai` purely additive, are replaced by tests that pin the single span
+model and the exact `pi.*` attributes. The modified upstream test files carry notices.
+
 ### `otel.maxAttributeBytes` calibration sources
 
 The decision to keep the 60 KiB default ([#48](https://github.com/nigel-upstart/pi-buildout/issues/48)) is documented in

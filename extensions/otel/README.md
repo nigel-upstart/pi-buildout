@@ -81,10 +81,32 @@ Two notes:
 The constants are asserted equal to the registry package's own exports, so a registry upgrade that renames a key fails a
 test instead of drifting silently.
 
+## Span names
+
+Migration note, 2026-12-01 ([#45](https://github.com/nigel-upstart/pi-buildout/issues/45)): the upstream
+`spanNaming: "legacy"` mode is removed, and the fork emits only the GenAI span names. The `otel.spanNaming` setting and
+the `PI_OTEL_SPAN_NAMING` environment variable no longer exist. A leftover value in settings or the environment is
+ignored and cannot restore the old names.
+
+| Removed span name | Emitted span name | `gen_ai.operation.name` | `SpanKind` |
+| --- | --- | --- | --- |
+| `pi.interaction` | `invoke_agent pi` | `invoke_agent` | `INTERNAL` |
+| `pi.llm_request` | `chat {model}` (`chat` when the model is unknown) | `chat` | `CLIENT` |
+| `pi.tool.{tool}` | `execute_tool {tool}` | `execute_tool` | `INTERNAL` |
+
+- `pi.turn` has no GenAI equivalent and keeps its name, with no `SpanKind` set.
+- Every `pi.*` **attribute** is unchanged (`pi.session.id`, `pi.cwd`, `pi.tool.name`, `pi.tool.input`, and the rest), as
+  are the `pi.*` log event names such as `pi.llm_request.error`. A test pins the exact `pi.*` attributes on each span.
+- Spans also always carry `gen_ai.agent.name=pi` on the agent span and the normalized `gen_ai.provider.name` on chat
+  spans. Under `legacy` these were omitted.
+- The managed profile already resolved to GenAI naming, so this changes the wire output only for installs that set
+  `spanNaming: "legacy"` explicitly. Any saved query, dashboard, or monitor that filtered on the removed names must be
+  repointed at the emitted names, or at `gen_ai.operation.name`, which is stable across models and tools.
+
 ## Configuration
 
 The bundle uses the current owner profile as defaults: enabled, `https://corp-otel-staging-1.upstart.com`,
-`http/protobuf`, service `pi-coding-agent`, GenAI span naming, `captureContent=full`, sample ratio 1, and all three
+`http/protobuf`, service `pi-coding-agent`, `captureContent=full`, sample ratio 1, and all three
 signals on. Environment variables and Pi `otel` settings still override these defaults. Full capture can include
 sensitive prompts and tool output; disable export or reduce capture before using the package where that is not
 appropriate. This fork also adds one setting:

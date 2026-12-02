@@ -2,7 +2,8 @@
  * Modified from upstream pi-otel 0.3.0: the string-attribute byte cap is a
  * parameter rather than a module-private constant, truncation is exact, and the
  * cache/reasoning token keys carry the current GenAI registry spelling
- * alongside the pre-1.44 spelling for dashboard compatibility.
+ * alongside the pre-1.44 spelling for dashboard compatibility. The upstream
+ * `legacy` / `genai` span-naming mode is removed; only GenAI span names remain.
  *
  * gen_ai.* attribute and metric constants.
  *
@@ -104,26 +105,16 @@ export const EVENT_GEN_AI_TOOL_MESSAGE = "gen_ai.tool.message";
 export const EVENT_GEN_AI_ASSISTANT_MESSAGE = "gen_ai.assistant.message";
 export const EVENT_GEN_AI_CHOICE = "gen_ai.choice";
 
-// Span names
-export const SPAN_INTERACTION = "pi.interaction";
-export const SPAN_LLM_REQUEST = "pi.llm_request";
+// Span names. The agent, chat, and tool spans always use the OTel GenAI names
+// (`invoke_agent {agent}` / `chat {model}` / `execute_tool {tool}`) with
+// `gen_ai.operation.name` and the spec SpanKind; see SpanTracker. `pi.turn` has
+// no GenAI equivalent and keeps its vendor name.
 export const SPAN_TURN = "pi.turn";
-export const spanToolName = (name: string) => `pi.tool.${name}`;
 
 // gen_ai.operation.name values. Literals retain compatibility with semantic-conventions 1.28.0.
 export const OP_CHAT = "chat";
 export const OP_EXECUTE_TOOL = "execute_tool";
 export const OP_INVOKE_AGENT = "invoke_agent";
-
-/**
- * Span naming mode. `legacy` keeps the historical `pi.*` names (dashboards and
- * saved queries depend on them); `genai` emits the OTel GenAI agent span names
- * (`invoke_agent {agent}` / `chat {model}` / `execute_tool {tool}`) plus
- * `gen_ai.operation.name`, the spec SpanKind, `gen_ai.agent.name` on the
- * interaction span, and `gen_ai.provider.name` on chat spans only. No
- * attribute present in `legacy` is ever removed in `genai`.
- */
-export type SpanNaming = "legacy" | "genai";
 
 export const GEN_AI_AGENT_NAME_PI = "pi";
 

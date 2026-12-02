@@ -43,7 +43,9 @@ headers.
 | Provider request         | `chat {model}`        | operation, provider, request/response model, token usage, provider cost when present |
 | Tool execution           | `execute_tool {tool}` | operation, tool name/call id, error status, session keys                             |
 
-Legacy `pi.*` names remain available through `spanNaming=legacy`. Managed production uses `genai` naming.
+These names are unconditional. The `spanNaming=legacy` mode and its `pi.interaction` / `pi.llm_request` / `pi.tool.*`
+span names were removed on 2026-12-01; see the migration note in
+[`extensions/otel/README.md`](../extensions/otel/README.md#span-names). `pi.*` attributes are unchanged.
 
 ### Metrics
 
