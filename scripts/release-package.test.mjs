@@ -23,6 +23,7 @@ import { packPackages, readSelectedPackages } from "./release-packages.mjs";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const extensionPackages = {
   clear: ["clear"],
+  "codex-fast": ["codex-fast"],
   effort: ["effort"],
   "markdown-backlinks": ["markdown-backlinks"],
   "router-otel": ["router", "otel"],
@@ -286,7 +287,14 @@ test("every extension package declares the supported Pi 1.6.0 host range", () =>
     return 0;
   };
   const extensionKinds = Object.keys(extensionPackages);
-  assert.deepEqual(extensionKinds.toSorted(), ["clear", "effort", "markdown-backlinks", "router-otel", "subagents"]);
+  assert.deepEqual(extensionKinds.toSorted(), [
+    "clear",
+    "codex-fast",
+    "effort",
+    "markdown-backlinks",
+    "router-otel",
+    "subagents",
+  ]);
   for (const { kind, manifest } of manifests.filter(({ kind }) => extensionKinds.includes(kind))) {
     const range = manifest.peerDependencies["@earendil-works/pi-coding-agent"];
     assert.equal(range, supported, kind);

@@ -12,7 +12,7 @@ Choose either method before a `pi install npm:@upstart/...` command below.
 
 ```bash
 umt artifacts --tools npm
-pi install npm:@upstart/pi-router-otel@0.1.1-alpha.9
+pi install npm:@upstart/pi-router-otel@0.1.1-alpha.11
 ```
 
 The [UMT artifacts command](https://github.com/teamupstart/umt/blob/main/cmd/umt-go/artifacts.go) uses read-only SSO
@@ -50,12 +50,13 @@ write-capable SSO role are a separate, later checkpoint below.
 
 | Package                                        | Contents                                                         | Activation                                                                      |
 | ---------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `@upstart/pi-router-otel@0.1.1-alpha.9`        | Router and OTel together, with their shared runtime dependencies | `pi install npm:@upstart/pi-router-otel@0.1.1-alpha.9`                          |
-| `@upstart/pi-clear@0.1.0-alpha.1`              | Clear                                                            | `pi install npm:@upstart/pi-clear@0.1.0-alpha.1`                                |
-| `@upstart/pi-effort@0.1.0-alpha.2`             | Effort                                                           | `pi install npm:@upstart/pi-effort@0.1.0-alpha.2`                               |
-| `@upstart/pi-markdown-backlinks@0.1.0-alpha.1` | Backlinks                                                        | `pi install npm:@upstart/pi-markdown-backlinks@0.1.0-alpha.1`                   |
-| `@upstart/pi-subagents@0.1.0-alpha.4`          | Subagents                                                        | `pi install npm:@upstart/pi-subagents@0.1.0-alpha.4`                            |
-| `@upstart/pi-skills-patch@0.1.0-alpha.4`       | Versioned `/skills` patch and patch-only CLI                     | `npm install -g @upstart/pi-skills-patch@0.1.0-alpha.4`, then `pi-skills-patch` |
+| `@upstart/pi-router-otel@0.1.1-alpha.11`       | Router and OTel together, with their shared runtime dependencies | `pi install npm:@upstart/pi-router-otel@0.1.1-alpha.11`                         |
+| `@upstart/pi-clear@0.1.0-alpha.2`              | Clear                                                            | `pi install npm:@upstart/pi-clear@0.1.0-alpha.2`                                |
+| `@upstart/pi-codex-fast@0.1.0-alpha.1`         | Opt-in Codex priority until December 8, 2026 at 00:00 UTC        | `pi --extension npm:@upstart/pi-codex-fast@0.1.0-alpha.1`                       |
+| `@upstart/pi-effort@0.1.0-alpha.3`             | Effort                                                           | `pi install npm:@upstart/pi-effort@0.1.0-alpha.3`                               |
+| `@upstart/pi-markdown-backlinks@0.1.0-alpha.2` | Backlinks                                                        | `pi install npm:@upstart/pi-markdown-backlinks@0.1.0-alpha.2`                   |
+| `@upstart/pi-subagents@0.1.0-alpha.5`          | Subagents                                                        | `pi install npm:@upstart/pi-subagents@0.1.0-alpha.5`                            |
+| `@upstart/pi-skills-patch@0.1.0-alpha.5`       | Versioned `/skills` patch and patch-only CLI                     | `npm install -g @upstart/pi-skills-patch@0.1.0-alpha.5`, then `pi-skills-patch` |
 
 The packages can advance independently: increment `alpha.N` for each changed package, then use `-beta.N`, `-rc.N`, or
 stable SemVer after validation. Always publish prereleases with `--tag alpha` so they do **not** become npm `latest`.
@@ -84,8 +85,8 @@ a no-op compatibility alias, and `--without-otel` opts out.
 ## Release CLI and manual publish (only after the checkpoints)
 
 The repository provides a small npm-script CLI. Select package names from `router-otel`, `clear`, `effort`,
-`markdown-backlinks`, `subagents`, and `skills-patch`. It defaults to `npm pack --dry-run --json`, which stages and
-prints the exact archive contents without publishing:
+`codex-fast`, `markdown-backlinks`, `subagents`, and `skills-patch`. It defaults to `npm pack --dry-run --json`, which
+stages and prints the exact archive contents without publishing:
 
 ```bash
 npm run release:packages -- --package clear,effort
@@ -133,7 +134,7 @@ trap 'rm -f "$NPM_CONFIG_USERCONFIG"; unset CODEARTIFACT_AUTH_TOKEN NPM_CONFIG_U
 printf '%s\n' "//${REGISTRY#https://}:_authToken=\${CODEARTIFACT_AUTH_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
 
 # Check availability. Stop and inspect the response for EACH package before publishing it.
-for name in pi-router-otel pi-clear pi-effort pi-markdown-backlinks pi-subagents pi-skills-patch; do
+for name in pi-router-otel pi-clear pi-codex-fast pi-effort pi-markdown-backlinks pi-subagents pi-skills-patch; do
   aws codeartifact list-package-versions --domain code-artifacts-prod --domain-owner 801997600626 \
     --repository npm-prod --format npm --namespace upstart --package "$name" --region us-east-1
 done
@@ -152,6 +153,6 @@ that checkout hook, so the CLI enforces equivalent manifest, registry, tag, and 
 guards protect against accidental publication to the repository's public npm registry; **they do not replace a human
 check of the artifact and identity**. The token expires after roughly 12 hours.
 
-After a publish, use `npm view @upstart/pi-router-otel@0.1.1-alpha.9 --registry "$REGISTRY"` (or the chosen package) and
-test a fresh consumer install with the scoped registry/token configured. Re-run Pi's `/reload` if already running. Do
-not publish the same version to JFrog as well.
+After a publish, use `npm view @upstart/pi-router-otel@0.1.1-alpha.11 --registry "$REGISTRY"` (or the chosen package)
+and test a fresh consumer install with the scoped registry/token configured. Re-run Pi's `/reload` if already running.
+Do not publish the same version to JFrog as well.

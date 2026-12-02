@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const extensionPackages = {
   clear: ["clear"],
+  "codex-fast": ["codex-fast"],
   effort: ["effort"],
   "markdown-backlinks": ["markdown-backlinks"],
   "router-otel": ["router", "otel"],

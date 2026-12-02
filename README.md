@@ -58,8 +58,9 @@ To opt in, launch Pi from this checkout with:
 pi --extension ./extensions/codex-fast/index.ts
 ```
 
-This loads alongside your usual extensions. For an `openai-codex` Responses model selected directly or by the router, it
-sets `service_tier: "priority"` in the request and `x-codex-routing-hint: model=<id>;tier=priority` in the headers. No
+For a one-session launch from CodeArtifact, see the [internal package instructions](packages/README.md). Both methods
+load alongside your usual extensions. For an `openai-codex` Responses model selected directly or by the router, it sets
+`service_tier: "priority"` in the request and `x-codex-routing-hint: model=<id>;tier=priority` in the headers. No
 `models.json` change or environment variable is needed. The hint goes on SSE requests and new WebSocket handshakes; an
 already-open socket keeps its original handshake headers, so restart Pi to test the change.
 
@@ -93,11 +94,11 @@ routing hint is logged; other header values, credentials, and bodies are not log
 
 ### Internal npm prereleases
 
-Six independently versioned alpha packages live in [`packages/`](packages/README.md): router and OTel ship together with
-their dependencies; clear, effort, backlinks, and subagents are à-la-carte; and the standalone `/skills` package applies
-only the version-checked runtime patch. **Installing an extension package does not patch Pi.** The OTel Apache-2.0
-license travels with its package. See the [manual release instructions](packages/README.md) for credentials, review
-checkpoints, and the exact publish commands. Nothing is published by the repository's quality workflow.
+Seven independently versioned alpha packages live in [`packages/`](packages/README.md): router and OTel ship together
+with their dependencies; clear, Codex Fast, effort, backlinks, and subagents ship separately; and the `/skills` package
+applies only the version-checked runtime patch. **Installing an extension package does not patch Pi.** The OTel
+Apache-2.0 license travels with its package. See the [manual release instructions](packages/README.md) for credentials,
+review checkpoints, and the exact publish commands. Nothing is published by the repository's quality workflow.
 
 ### Where the `/skills` patch comes from
 

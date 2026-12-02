@@ -109,7 +109,15 @@ test("strict alpha-only SemVer accepts numeric channels without normalization", 
 });
 
 test("manifest validation requires selected identity, non-private package and fixed alpha registry", () => {
-  for (const kind of ["clear", "effort", "markdown-backlinks", "router-otel", "subagents", "skills-patch"]) {
+  for (const kind of [
+    "clear",
+    "codex-fast",
+    "effort",
+    "markdown-backlinks",
+    "router-otel",
+    "subagents",
+    "skills-patch",
+  ]) {
     assert.doesNotThrow(() => validateReleaseManifest(kind, manifestFor(kind)));
     assert.doesNotThrow(() => validateReleaseManifest(kind, { ...manifestFor(kind), private: false }));
     for (const patch of [
