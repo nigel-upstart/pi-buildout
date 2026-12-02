@@ -2652,7 +2652,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   pi.registerTool({
     name: "submit_action_plan",
     label: "Submit advisory action plan",
-    description: "Submit a concrete action plan during planning for independent pre-action review.",
+    description:
+      "Submit a concrete action plan during planning for independent pre-action review. Before calling, check that every steps[].target exactly matches an entry in targets; add any missing target to targets rather than broadening an existing one.",
     parameters: ActionPlanSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const active = leaseOwner.state.active;

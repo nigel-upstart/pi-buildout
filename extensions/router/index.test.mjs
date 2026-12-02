@@ -1873,6 +1873,10 @@ describe("routerExtension", () => {
     assert.match(commands.get("route").description, /model-router mode/);
     assert.equal(tools.has("submit_implementation_plan"), true);
     assert.equal(tools.has("submit_action_plan"), true);
+    assert.match(
+      tools.get("submit_action_plan").description,
+      /every steps\[\]\.target exactly matches an entry in targets/,
+    );
     assert.equal(tools.has("submit_safety_review"), true);
   });
 
