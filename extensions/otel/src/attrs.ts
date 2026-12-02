@@ -128,9 +128,12 @@ export type ContentCapture = "metadata_only" | "no_tool_content" | "full";
  * Default cap for a single string attribute, in UTF-8 bytes.
  *
  * 60 KiB matches Claude Code (SPEC §7) and is the value upstream applied
- * unconditionally, so it stays the default for compatibility. Deployments that
- * export to a collector able to accept larger attributes raise it through
- * `otel.maxAttributeBytes`.
+ * unconditionally. It was kept after checking it against corp-otel-gateway
+ * (#48). Datadog cuts span tag values to 25,000 bytes, so a larger cap adds
+ * nothing in Datadog. The gateway also rejects any request over 20 MiB as a
+ * whole, and a tool span carries the cap four times. The measurements are in
+ * README "Why the default stays at 60 KiB". Deployments that export elsewhere
+ * can raise the cap through `otel.maxAttributeBytes`.
  */
 export const DEFAULT_MAX_ATTRIBUTE_BYTES = 60 * 1024;
 
