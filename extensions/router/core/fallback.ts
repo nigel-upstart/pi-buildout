@@ -5,12 +5,14 @@ import type { RouteChoice } from "./routing.ts";
 // as the `excluded` predicate; background health recovery is tracked in nigel-upstart/pi-buildout/issues/54.
 export type FailureKind = "availability" | "model_error" | "quality" | "deterministic_verification";
 
-const NON_RETRYABLE_PROVIDER_QUOTA_ERROR_PATTERN =
-  /GoUsageLimitError|FreeUsageLimitError|usage.?limit|insufficient_quota|out of budget|quota exceeded|quota[^.]{0,20}exhaust|billing/i;
+const PROVIDER_QUOTA_ERROR_CODE =
+  /\b(?:GoUsageLimitError|FreeUsageLimitError|insufficient_quota|billing_hard_limit_reached|usage_limit_(?:reached|exceeded))\b/i;
+const PROVIDER_QUOTA_ERROR_MESSAGE =
+  /\b(?:out of budget|exceeded your (?:current )?quota|quota (?:has been )?(?:exceeded|exhausted|exhaustion)|(?:usage|billing(?: hard)?) limit (?:has been )?(?:reached|exceeded|exhausted))\b/i;
 
 export function isProviderQuotaExhaustionError(errorMessage?: string): boolean {
   if (!errorMessage) return false;
-  return NON_RETRYABLE_PROVIDER_QUOTA_ERROR_PATTERN.test(errorMessage);
+  return PROVIDER_QUOTA_ERROR_CODE.test(errorMessage) || PROVIDER_QUOTA_ERROR_MESSAGE.test(errorMessage);
 }
 
 export type FallbackResolution =
@@ -33,7 +35,7 @@ export function resolveFallback(
   now: string,
   options?: {
     skipProvider?: string;
-    /** Rungs a cross-lease circuit breaker currently excludes; they are skipped like an exhausted provider. */
+    /** Skip open circuits encountered before the next eligible rung; later rungs can recover. */
     excluded?: (choice: RouteChoice) => boolean;
   },
 ): FallbackResolution {
@@ -42,21 +44,21 @@ export function resolveFallback(
   const untried = lease.fallbacks.slice(lease.attemptIndex);
   const providerKept =
     skipProvider === undefined ? untried : untried.filter((choice) => choice.provider !== skipProvider);
-  const kept = excluded === undefined ? providerKept : providerKept.filter((choice) => !excluded(choice));
-  // attemptIndex indexes into fallbacks, so only the untried suffix may be filtered.
-  const remainingFallbacks =
-    kept.length < untried.length ? [...lease.fallbacks.slice(0, lease.attemptIndex), ...kept] : lease.fallbacks;
-  const skippedProvider = providerKept.length < untried.length;
-  const skippedCircuits = kept.length < providerKept.length;
-
-  const nextAttempt = lease.attemptIndex + 1;
-  const nextChoice = remainingFallbacks[lease.attemptIndex];
+  const nextIndex = excluded === undefined ? 0 : providerKept.findIndex((choice) => !excluded(choice));
+  const nextChoice = nextIndex < 0 ? undefined : providerKept[nextIndex];
   if (nextChoice) {
+    const skippedProvider = providerKept.length < untried.length;
+    const skippedCircuits = nextIndex > 0;
+    // attemptIndex indexes into fallbacks, so preserve the consumed prefix when advancing.
+    const remainingFallbacks =
+      skippedProvider || skippedCircuits
+        ? [...lease.fallbacks.slice(0, lease.attemptIndex), ...providerKept.slice(nextIndex)]
+        : lease.fallbacks;
     const isBuilderFallback = false;
     const updated: TaskLease = {
       ...lease,
       updatedAt: now,
-      attemptIndex: nextAttempt,
+      attemptIndex: lease.attemptIndex + 1,
       selected: nextChoice,
       fallbacks: remainingFallbacks,
       promptProfileId: nextChoice.profileId,

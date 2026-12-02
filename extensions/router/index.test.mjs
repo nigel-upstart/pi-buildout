@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -5836,6 +5836,25 @@ describe("routerExtension", () => {
       return JSON.parse(await readFile(path, "utf8")).records;
     }
 
+    function openEndpoint(provider, modelId, openedUntil = T0 + 60_000) {
+      return {
+        scope: "endpoint",
+        provider,
+        modelId,
+        state: "open",
+        consecutiveFailures: 3,
+        tripCount: 1,
+        openedUntil,
+        updatedAt: T0,
+        lastSignal: "server_error",
+      };
+    }
+
+    async function startTask(result, prompt = "Implement one bounded repository change") {
+      await result.hooks.get("input")({ text: prompt, source: "interactive" }, result.ctx);
+      await result.hooks.get("before_agent_start")({ prompt, systemPrompt: "system", images: [] }, result.ctx);
+    }
+
     async function freshRoute({ circuitStatePath, now, sessionId }) {
       const registries = [];
       const result = await runAdapterTurn({
@@ -5970,6 +5989,157 @@ describe("routerExtension", () => {
       );
     });
 
+    for (const reset of ["delete", "corrupt"]) {
+      it(`forgets persisted open circuits on ${reset} while the router is running`, async () => {
+        const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "circuit-reset-base" });
+        const { provider, modelId } = baseline.decision.data.selection;
+        const path = await circuitFile([openEndpoint(provider, modelId)]);
+        const result = await runAdapterTurn({
+          classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+          classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+          models: standardRoutingModels(),
+          mode: "active",
+          sessionId: `circuit-reset-${reset}`,
+          circuitStatePath: path,
+          now: () => T0 + 1_000,
+          prepareTurn: false,
+        });
+        if (reset === "delete") await rm(path);
+        else await writeFile(path, "{ invalid");
+        await startTask(result);
+        assert.deepEqual(
+          result.events.findLast(({ kind }) => kind === "route_decision").data.selection,
+          baseline.decision.data.selection,
+        );
+        await result.hooks.get("message_end")(
+          {
+            message: {
+              role: "assistant",
+              provider: "other-provider",
+              model: "other-model",
+              stopReason: "error",
+              errorMessage: "HTTP 503 Service Unavailable",
+            },
+          },
+          result.ctx,
+        );
+        assert.deepEqual(
+          (await readCircuitFile(path)).map((record) => record.provider),
+          ["other-provider"],
+        );
+      });
+    }
+
+    it("records expiry at an enabled routing boundary and leaves the state untouched while off", async () => {
+      const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
+      const configured = {
+        classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+        classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+        models: standardRoutingModels(),
+        circuitStatePath: path,
+        prepareTurn: false,
+      };
+      const off = await runAdapterTurn({
+        ...configured,
+        mode: "off",
+        sessionId: "circuits-off",
+        now: () => T0 + 120_000,
+      });
+      await startTask(off);
+      assert.equal((await readCircuitFile(path))[0].state, "open");
+      assert.equal(off.events.length, 0);
+      let now = T0 + 1_000;
+      const enabled = await runAdapterTurn({ ...configured, sessionId: "circuits-enabled", now: () => now });
+      now = T0 + 60_000;
+      await startTask(enabled);
+      assert.equal((await readCircuitFile(path))[0].state, "half_open");
+      assert.deepEqual(
+        enabled.events.filter(({ kind }) => kind === "circuit_transition").map(({ data }) => [data.from, data.to]),
+        [["open", "half_open"]],
+      );
+      await startTask(enabled, "Implement another bounded change");
+      assert.equal(enabled.events.filter(({ kind }) => kind === "circuit_transition").length, 1);
+    });
+
+    it("counts finalized assistant responses in order without an active lease", async () => {
+      const provider = "openai-codex";
+      const model = "gpt-6-sol";
+      const path = await circuitFile([
+        {
+          scope: "endpoint",
+          provider,
+          modelId: model,
+          state: "closed",
+          consecutiveFailures: 2,
+          tripCount: 0,
+          updatedAt: T0 - 1_000,
+          lastSignal: "server_error",
+        },
+      ]);
+      const result = await runAdapterTurn({
+        sessionId: "circuit-assistant-outcomes",
+        circuitStatePath: path,
+        now: () => T0,
+        prepareTurn: false,
+      });
+      const { hooks, ctx } = result;
+      const response = (stopReason, extra = {}) =>
+        hooks.get("message_end")({ message: { role: "assistant", provider, model, stopReason, ...extra } }, ctx);
+      startAgentRun(result);
+      await response("toolUse");
+      assert.equal((await readCircuitFile(path))[0].consecutiveFailures, 0);
+      hooks.get("turn_start")({}, ctx);
+      hooks.get("after_provider_response")({ status: 503, headers: {} });
+      await response("error");
+      assert.equal((await readCircuitFile(path))[0].consecutiveFailures, 1);
+      hooks.get("turn_start")({}, ctx);
+      hooks.get("after_provider_response")({ status: 503, headers: {} });
+      hooks.get("after_provider_response")({ status: 200, headers: {} });
+      await response("error", { errorMessage: "Invalid tool schema: missing required field" });
+      assert.equal((await readCircuitFile(path))[0].consecutiveFailures, 1);
+      assert.equal(
+        result.events.some(({ kind }) => kind === "attempt_completed"),
+        false,
+      );
+    });
+
+    it("replays only unwritten observations after the state file becomes writable", async () => {
+      const directory = join(await mkdtemp(join(tmpdir(), "pi-router-circuit-recovery-")), "state");
+      await writeFile(directory, "blocks the state directory");
+      const path = join(directory, "circuits.json");
+      const result = await runAdapterTurn({
+        classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+        classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+        models: standardRoutingModels(),
+        sessionId: "circuit-recovery",
+        circuitStatePath: path,
+        now: () => T0,
+        prepareTurn: false,
+      });
+      startAgentRun(result);
+      for (let i = 0; i < 3; i++) {
+        await result.hooks.get("message_end")(
+          {
+            message: {
+              role: "assistant",
+              provider: "openai-codex",
+              model: "gpt-6-sol",
+              stopReason: "error",
+              errorMessage: "HTTP 503 Service Unavailable",
+            },
+          },
+          result.ctx,
+        );
+      }
+      await rm(directory);
+      await mkdir(directory);
+      await startTask(result);
+      await startTask(result);
+      const [record] = await readCircuitFile(path);
+      assert.deepEqual([record.state, record.consecutiveFailures], ["open", 3]);
+      assert.equal(result.events.filter(({ kind }) => kind === "circuit_transition").length, 1);
+    });
+
     function circuitLeaseFixture({ circuitStatePath, now }) {
       const hooks = new Map();
       const appended = [];
@@ -6038,6 +6208,7 @@ describe("routerExtension", () => {
         sendMessage: () => {},
         setModel: async (model) => {
           selectedModels.push(model);
+          ctx.model = model;
           return true;
         },
         setThinkingLevel: () => {},
@@ -6069,19 +6240,15 @@ describe("routerExtension", () => {
       const endAttempt = async (message, status) => {
         ctx.model = models.find((model) => model.provider === message.provider && model.id === message.model);
         hooks.get("agent_start")();
+        hooks.get("turn_start")();
         if (status !== undefined) hooks.get("after_provider_response")({ status, headers: {} });
-        await hooks.get("agent_end")(
-          {
-            messages: [
-              {
-                role: "assistant",
-                usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-                ...message,
-              },
-            ],
-          },
-          ctx,
-        );
+        const assistant = {
+          role: "assistant",
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+          ...message,
+        };
+        await hooks.get("message_end")({ message: assistant }, ctx);
+        await hooks.get("agent_end")({ messages: [assistant] }, ctx);
       };
       return {
         hooks,
@@ -6092,6 +6259,23 @@ describe("routerExtension", () => {
         latestLease: () => appended.findLast((entry) => entry.customType === "model-router-state")?.data.active,
       };
     }
+
+    it("refreshes shared circuits before an extension-generated turn prepares its lease", async () => {
+      const path = await circuitFile();
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => T0 + 1_000 });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      await writeFile(path, JSON.stringify({ schemaVersion: 1, records: [openEndpoint("openai-codex", "gpt-6-sol")] }));
+      const prepared = await fixture.hooks.get("before_agent_start")(
+        { messageType: "custom", systemPrompt: "system" },
+        fixture.ctx,
+      );
+      assert.ok(prepared?.systemPrompt);
+      assert.equal(fixture.latestLease().selected.provider, "anthropic");
+      assert.deepEqual(
+        fixture.selectedModels.map(({ provider }) => provider),
+        ["anthropic"],
+      );
+    });
 
     it("trips a persisted near-threshold endpoint and skips its remaining rungs within the lease", async () => {
       const path = await circuitFile([

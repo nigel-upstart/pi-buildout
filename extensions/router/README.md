@@ -326,12 +326,16 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   a rate limit, 5xx a server error, timeouts and connection errors are transport failures (all attributed to the
   endpoint), 401/403 is an authentication failure and quota or usage-limit exhaustion is quota (both attributed to the
   provider). Errors without an availability signal, truncation, failed deterministic checks, and missing plan validation
-  never reach the breaker. Any answered request (`stop`, `length`, `toolUse`) is a success.
+  do not count as availability failures. The router observes each finalized assistant response, including turns without
+  a task lease. Any answered request (`stop`, `length`, `toolUse`) is a success. When Pi does not attach an HTTP status
+  to the assistant response, the router uses the latest status observed in that turn. Pi's HTTP hook has no response
+  identifier, so concurrent auxiliary requests can make that status ambiguous.
 - **Trips.** An endpoint opens after 3 consecutive failures, a provider after 2 consecutive authentication failures, and
   quota exhaustion opens its provider immediately. Failures more than an hour old are not counted as consecutive.
 - **Open.** An open endpoint, or every endpoint of an open provider, is excluded with code `circuit_open` from primary
   route selection, classifier tiers, in-lease fallback rungs, the leased choice of a continuing task, and
-  `/route scope`.
+  `/route scope`. In active mode, if route preparation would leave Pi on an open circuit, the router aborts the turn and
+  explains the exclusion. Explicit model overrides still take precedence.
 - **Half-open.** When the cooldown expires the circuit admits the next attempt. A success closes it and its provider and
   resets the backoff; a failure of the same scope re-opens it at once. An endpoint-scoped failure (rate limit, server
   error, timeout, transport) during a provider's half-open trial counts toward that endpoint only, so the provider stays
@@ -342,10 +346,10 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
   rather than as a field of `attempt_completed`.
 - **Persistence.** State is stored in `~/.pi/agent/router-circuit-breakers.json` (override with
-  `PI_ROUTER_CIRCUIT_STATE_PATH`). It is loaded at session start and re-read before each turn is routed, and each write
-  re-reads the file and merges per record (newest change wins) before an atomic rename. A missing, corrupt, or
-  foreign-schema file resets every circuit to closed, and deleting the file resets the breakers manually. Writes are
-  best-effort and never disable routing.
+  `PI_ROUTER_CIRCUIT_STATE_PATH`). The router reloads it before routing user and generated turns. Each write applies the
+  observation to the latest state under a cross-process lock and commits with an atomic rename. A missing, corrupt, or
+  foreign-schema file resets persisted circuits to closed. Unwritten observations stay local and are retried when the
+  file becomes writable. File errors do not disable routing.
 
 ## Cost-first endpoint ordering
 

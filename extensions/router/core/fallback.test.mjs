@@ -202,6 +202,26 @@ describe("circuit-excluded fallback", () => {
     assert.equal(next.reason, "sequential fallback after availability (skipped open circuits)");
   });
 
+  it("reconsiders a later open rung after its cooldown expires", () => {
+    const healthy = choice("anthropic", "claude-sonnet-5");
+    const cooling = choice("amazon-bedrock", "us.anthropic.claude-opus-5");
+    const lease = taskLease("deliberate_tool_workflow", choice("openai", "gpt-5.6-sol"), [healthy, cooling]);
+
+    const first = resolveFallback(lease, "availability", "2026-07-17T00:01:00.000Z", {
+      excluded: (candidate) => candidate === cooling,
+    });
+    assert.equal(first.action, "use_choice");
+    assert.equal(first.choice, healthy);
+    assert.equal(first.lease.fallbacks, lease.fallbacks);
+
+    const recovered = resolveFallback(first.lease, "availability", "2026-07-17T00:02:00.000Z", {
+      excluded: () => false,
+    });
+    assert.equal(recovered.action, "use_choice");
+    assert.equal(recovered.choice, cooling);
+    assert.equal(recovered.lease.attemptIndex, 2);
+  });
+
   it("restores the previous selection when every untried rung is excluded", () => {
     const lease = taskLease("deliberate_tool_workflow", choice("openai", "gpt-5.6-sol"), [
       choice("anthropic", "claude-sonnet-5"),

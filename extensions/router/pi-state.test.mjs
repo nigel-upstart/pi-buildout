@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -12,8 +12,8 @@ import { recordCircuitFailure, recordCircuitSuccess } from "./core/circuit-break
 import {
   buildRegistrySnapshot,
   cacheEstimate,
+  mutateCircuitStore,
   readCircuitStore,
-  writeCircuitStore,
   EMPTY_SCOPE,
   estimateFinishedTokens,
   latestReportedContextTokens,
@@ -862,40 +862,87 @@ describe("circuit breaker state file", () => {
     );
   });
 
-  it("persists across a restart, merges another process's records, and resets on a corrupt file", async (t) => {
+  it("persists across a restart, retains independent records, and closes a shared circuit", async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const path = join(directory, "nested", "circuits.json");
     assert.equal((await readCircuitStore(path)).size, 0, "a missing file is an all-closed store");
 
-    const quota = recordCircuitFailure(new Map(), {
-      provider: "openai-codex",
-      modelId: "gpt-6-sol",
-      signal: "quota",
-      now: T0,
-    }).store;
-    await writeCircuitStore(path, quota, T0);
+    const quota = await mutateCircuitStore(path, (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "quota",
+        now: T0,
+      }),
+    );
     const restarted = await readCircuitStore(path);
-    assert.deepEqual(restarted, quota);
+    assert.deepEqual(restarted, quota.store);
 
-    // Another process records an unrelated provider without having read the first record.
-    const other = recordCircuitFailure(new Map(), {
-      provider: "anthropic",
-      modelId: "claude-opus-5-5",
-      signal: "quota",
-      now: T0 + 1,
-    }).store;
-    const merged = await writeCircuitStore(path, other, T0 + 1);
-    assert.deepEqual([...merged.keys()].sort(), ["provider:anthropic", "provider:openai-codex"]);
-    assert.deepEqual(await readCircuitStore(path), merged);
+    const other = await mutateCircuitStore(path, (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "anthropic",
+        modelId: "claude-opus-5-5",
+        signal: "quota",
+        now: T0 + 1,
+      }),
+    );
+    assert.deepEqual([...other.store.keys()].sort(), ["provider:anthropic", "provider:openai-codex"]);
+    assert.deepEqual(await readCircuitStore(path), other.store);
 
-    // A later success is a newer tombstone and wins over the persisted open record.
-    const closed = recordCircuitSuccess(restarted, { provider: "openai-codex", modelId: "gpt-6-sol", now: T0 + 2 });
-    const afterSuccess = await writeCircuitStore(path, closed.store, T0 + 2);
-    assert.equal(afterSuccess.get("provider:openai-codex").state, "closed");
-    assert.equal(afterSuccess.get("provider:anthropic").state, "open");
+    const closed = await mutateCircuitStore(path, (latest) =>
+      recordCircuitSuccess(latest, { provider: "openai-codex", modelId: "gpt-6-sol", now: T0 + 2 }),
+    );
+    assert.equal(closed.store.get("provider:openai-codex").state, "closed");
+    assert.equal(closed.store.get("provider:anthropic").state, "open");
+  });
 
+  it("distinguishes a reset from an unreadable state file", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "circuits.json");
     await writeFile(path, "{ not json", "utf8");
     assert.equal((await readCircuitStore(path)).size, 0, "a corrupt file resets to closed");
+    await writeFile(path, '{"schemaVersion":2,"records":[]}', "utf8");
+    assert.equal((await readCircuitStore(path)).size, 0, "a foreign schema resets to closed");
+    await assert.rejects(readCircuitStore(join(path, "nested.json")), { code: "ENOTDIR" });
+  });
+
+  it("serializes overlapping observations and recovers an abandoned lock", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "circuits.json");
+    const lockPath = `${path}.lock`;
+    await mkdir(lockPath);
+    // Simulate a process that died holding the lock without slowing the test down.
+    const stale = new Date(Date.now() - 60_000);
+    await utimes(lockPath, stale, stale);
+    await mutateCircuitStore(path, (store) => ({ store, transitions: [] }));
+
+    const fail = (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "server_error",
+        now: T0,
+      });
+    const updates = await Promise.all([
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, (latest) =>
+        recordCircuitFailure(latest, {
+          provider: "anthropic",
+          modelId: "claude-opus-5-5",
+          signal: "quota",
+          now: T0,
+        }),
+      ),
+    ]);
+    const latest = await readCircuitStore(path);
+    assert.equal(latest.get("endpoint:openai-codex/gpt-6-sol").consecutiveFailures, 3);
+    assert.equal(latest.get("endpoint:openai-codex/gpt-6-sol").state, "open");
+    assert.equal(latest.get("provider:anthropic").state, "open");
+    assert.equal(updates.flatMap(({ transitions }) => transitions).length, 2);
   });
 });

@@ -44,7 +44,7 @@ export type CircuitRecord = {
   tripCount: number;
   /** Epoch ms when an open circuit admits a half-open attempt. */
   openedUntil?: number;
-  /** Epoch ms of the last change; the newest record wins when processes merge their state. */
+  /** Epoch ms of the last availability observation. */
   updatedAt: number;
   lastSignal?: CircuitFailureSignal;
 };
@@ -161,13 +161,13 @@ export function advanceCircuits(store: CircuitStore, now: number): CircuitUpdate
   for (const [key, record] of store) {
     if (record.state !== "open" || effectiveState(record, now) !== "half_open") continue;
     const at = record.openedUntil ?? now;
-    // Keep `updatedAt`: expiry is not new health evidence, so it must not outrank a later success when merged.
+    // Expiry keeps the timestamp of the most recent availability observation.
     const halfOpen: CircuitRecord = { ...record, state: "half_open" };
     delete halfOpen.openedUntil;
     next.set(key, halfOpen);
     transitions.push(transitionOf(halfOpen, "open", at));
   }
-  return { store: next, transitions };
+  return { store: transitions.length ? next : store, transitions };
 }
 
 function failRecord(
@@ -181,6 +181,8 @@ function failRecord(
   // An attempt that reached a still-open circuit (an operator selection, or a race with another
   // process) does not extend its cooldown; the circuit is already doing its job.
   if (existing && from === "open") return { record: existing };
+  if (existing?.consecutiveFailures === 0 && existing.updatedAt > now) return { record: existing };
+  const observedAt = Math.max(now, existing?.updatedAt ?? now);
   const consecutiveFailures = Math.min((existing?.consecutiveFailures ?? 0) + 1, MAX_CONSECUTIVE_FAILURES);
   const threshold =
     signal === "quota"
@@ -197,7 +199,7 @@ function failRecord(
         state: "closed",
         consecutiveFailures,
         tripCount: existing?.tripCount ?? 0,
-        updatedAt: now,
+        updatedAt: observedAt,
         lastSignal: signal,
       },
     };
@@ -208,11 +210,11 @@ function failRecord(
     state: "open",
     consecutiveFailures,
     tripCount,
-    openedUntil: now + cooldownFor(signal, tripCount, config),
-    updatedAt: now,
+    openedUntil: observedAt + cooldownFor(signal, tripCount, config),
+    updatedAt: observedAt,
     lastSignal: signal,
   };
-  return { record, transition: transitionOf(record, from, now) };
+  return { record, transition: transitionOf(record, from, observedAt) };
 }
 
 /** Records one availability failure against the endpoint or, for account-level signals, the provider. */
@@ -239,9 +241,8 @@ export function recordCircuitFailure(
 
 /**
  * Records an attempt that the endpoint answered. It closes the endpoint and its provider: the
- * provider has demonstrably served a request with this account. A closed record is kept with zero
- * failures as a tombstone, so merging with an older on-disk record from another process cannot
- * resurrect the open state.
+ * provider has demonstrably served a request with this account. Keeping a closed record with zero
+ * failures lets a later transaction recognize a stale failure queued before this success.
  */
 export function recordCircuitSuccess(
   store: CircuitStore,
@@ -310,21 +311,6 @@ function pruneCircuits(store: CircuitStore, now: number, config: CircuitBreakerC
     kept.splice(0, kept.length - config.maxRecords);
   }
   return new Map(kept);
-}
-
-/** Combines another process's view with this one per key; the newest change wins. */
-export function mergeCircuitStores(
-  base: CircuitStore,
-  local: CircuitStore,
-  now: number,
-  config: CircuitBreakerConfig = DEFAULT_CIRCUIT_BREAKER_CONFIG,
-): CircuitStore {
-  const merged = new Map(base);
-  for (const [key, record] of local) {
-    const existing = merged.get(key);
-    if (!existing || record.updatedAt >= existing.updatedAt) merged.set(key, record);
-  }
-  return pruneCircuits(merged, now, config);
 }
 
 /**
@@ -398,9 +384,8 @@ function recordKey(record: CircuitRecord): string {
 }
 
 /**
- * Reads persisted breaker state. A missing, unreadable, or foreign-schema file resets to an empty
- * (all-closed) store, and malformed records are dropped individually: losing breaker state only
- * costs one rediscovery of a failure, while trusting a corrupt record could exclude a healthy route.
+ * Decodes persisted breaker state. A missing or foreign-schema value resets to an all-closed store.
+ * Malformed records are dropped individually so they cannot exclude a healthy route.
  */
 export function parseCircuitStore(value: unknown): CircuitStore {
   if (value === null || typeof value !== "object") return new Map();

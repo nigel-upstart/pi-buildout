@@ -5,7 +5,6 @@ import {
   circuitVerdict,
   classifyAvailabilitySignal,
   DEFAULT_CIRCUIT_BREAKER_CONFIG,
-  mergeCircuitStores,
   parseCircuitStore,
   recordCircuitFailure,
   recordCircuitSuccess,
@@ -198,10 +197,10 @@ describe("circuit breaker state machine", () => {
       [["open", "half_open", openedUntil]],
     );
     assert.deepEqual(advanceCircuits(advanced.store, openedUntil + 2 * MINUTE).transitions, []);
-    // Expiry is not new evidence: a success recorded before expiry by another process still wins the merge.
-    const closedElsewhere = recordCircuitSuccess(store, { ...endpoint, now: T0 + 30_000 }).store;
-    const merged = mergeCircuitStores(closedElsewhere, advanced.store, openedUntil + MINUTE);
-    assert.equal(merged.get("endpoint:openai-codex/gpt-6-sol").state, "closed");
+    assert.equal(
+      advanced.store.get("endpoint:openai-codex/gpt-6-sol").updatedAt,
+      store.get("endpoint:openai-codex/gpt-6-sol").updatedAt,
+    );
   });
 });
 
@@ -243,19 +242,12 @@ describe("circuit breaker persistence", () => {
     assert.deepEqual([...parsed.keys()], ["provider:anthropic"]);
   });
 
-  it("merges another process's state per record with the newest change winning", () => {
-    const disk = fail(new Map(), "quota", T0, { provider: "anthropic", modelId: "claude-opus-5-5" }).store;
-    const local = recordCircuitSuccess(fail(new Map(), "quota", T0).store, { ...endpoint, now: T0 + 5 }).store;
-    const merged = mergeCircuitStores(disk, local, T0 + 5);
-    assert.equal(circuitVerdict(merged, "anthropic", "claude-opus-5-5", T0 + 5).usable, false);
-    assert.equal(circuitVerdict(merged, "openai-codex", "gpt-6-sol", T0 + 5).usable, true);
-
-    // A closed tombstone newer than an open record on disk wins, so a success is not undone by a merge.
-    const staleDisk = fail(new Map(), "quota", T0).store;
-    assert.equal(
-      circuitVerdict(mergeCircuitStores(staleDisk, local, T0 + 5), "openai-codex", "x", T0 + 5).usable,
-      true,
-    );
+  it("ignores an older queued quota failure after a newer success closes the circuit", () => {
+    const opened = fail(new Map(), "quota", T0).store;
+    const closed = recordCircuitSuccess(opened, { ...endpoint, now: T0 + 5 }).store;
+    const replayed = fail(closed, "quota", T0 + 2);
+    assert.deepEqual(replayed.store, closed);
+    assert.deepEqual(replayed.transitions, []);
   });
 });
 
@@ -279,5 +271,19 @@ describe("availability signal classification", () => {
       undefined,
     );
     assert.equal(classifyAvailabilitySignal({}), undefined);
+  });
+
+  it("requires explicit quota exhaustion evidence before counting a provider failure", () => {
+    assert.equal(
+      classifyAvailabilitySignal({ status: 400, errorMessage: "Invalid tool schema for function 'billing_report'" }),
+      undefined,
+    );
+    assert.equal(
+      classifyAvailabilitySignal({ status: 429, errorMessage: "Billing history is temporarily unavailable" }),
+      "rate_limit",
+    );
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "billing_hard_limit_reached" }), "quota");
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "Billing hard limit has been reached." }), "quota");
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "usage_limit_reached" }), "quota");
   });
 });

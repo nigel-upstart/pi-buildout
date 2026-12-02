@@ -13,7 +13,6 @@ import {
   advanceCircuits,
   circuitVerdict,
   classifyAvailabilitySignal,
-  mergeCircuitStores,
   recordCircuitFailure,
   recordCircuitSuccess,
 } from "./core/circuit-breaker.ts";
@@ -78,8 +77,8 @@ import {
   buildRegistrySnapshot,
   circuitStatePath,
   EMPTY_SCOPE,
+  mutateCircuitStore,
   readCircuitStore,
-  writeCircuitStore,
   hasPersistedRouterState,
   readRouterScope,
   readStartModeResolution,
@@ -467,11 +466,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
    * a model in settings changes what the router can pick without a code change.
    */
   let scope: RouterScope = EMPTY_SCOPE;
-  /**
-   * Cross-lease endpoint and provider circuit breakers. Loaded at session start, merged with other
-   * processes' state on every write, and consulted synchronously wherever the registry is built.
-   */
+  type CircuitMutation = (store: CircuitStore) => CircuitUpdate;
+  type PendingCircuitMutation = { apply: CircuitMutation; reported: CircuitTransition[] };
+  // Refreshes and observations share a queue so a delayed disk read cannot replace a newer view.
+  const pendingCircuitLimit = 1024;
+  let circuitWork = Promise.resolve();
   let circuits: CircuitStore = new Map();
+  let pendingCircuitMutations: PendingCircuitMutation[] = [];
   const clock = options.now ?? Date.now;
   const circuitPath = options.circuitStatePath ?? circuitStatePath(getAgentDir());
   const circuitView = (): { store: CircuitStore; now: number } => ({ store: circuits, now: clock() });
@@ -537,8 +538,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   /** The exact selection an in-flight `applyChoice` is applying, so only its echo is suppressed. */
   let programmaticSelection: { provider: string; modelId: string } | undefined;
   let lastProviderFailure: FailureKind | undefined;
-  /** HTTP status of the latest failed provider response in this run, for circuit breaker classification. */
+  /** HTTP status observed within the current assistant turn. */
   let lastProviderStatus: number | undefined;
+  let circuitDeniedStart = false;
   let attemptStartedAt = 0;
   let attemptTurns = 0;
   let attemptToolCalls = 0;
@@ -898,94 +900,74 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     }
   }
 
-  /**
-   * Applies one attempt's availability outcome to the circuit breakers in memory and returns the
-   * transitions to persist. Only availability counts: an answered request (including a truncated one)
-   * is a success, and quality failures such as failed verification never reach the breaker.
-   */
-  function observeCircuitOutcome(
-    last: AssistantMessage | undefined,
-    isActiveAttempt: boolean,
-    provider: string,
-    modelId: string,
-  ): CircuitUpdate | undefined {
-    // Without a provider message, only a routed attempt identifies the endpoint that failed.
-    if (!last && !isActiveAttempt) return undefined;
-    const now = clock();
-    let update: CircuitUpdate | undefined;
-    if (last?.stopReason === "error" || (!last && lastProviderFailure !== undefined)) {
-      const signal = classifyAvailabilitySignal({
-        ...(lastProviderStatus === undefined ? {} : { status: lastProviderStatus }),
-        ...(last?.errorMessage === undefined ? {} : { errorMessage: last.errorMessage }),
-      });
-      if (signal) update = recordCircuitFailure(circuits, { provider, modelId, signal, now });
-    } else if (last?.stopReason === "stop" || last?.stopReason === "length" || last?.stopReason === "toolUse") {
-      update = recordCircuitSuccess(circuits, { provider, modelId, now });
-    }
-    if (!update || update.store === circuits) return undefined;
-    circuits = update.store;
-    return update;
+  function enqueueCircuitWork<Result>(action: () => Promise<Result>): Promise<Result> {
+    const work = circuitWork.then(action);
+    circuitWork = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    return work;
   }
 
-  /**
-   * Breaker file persistence is best-effort and never disables routing. Transition telemetry shares the
-   * router's audit store, so its failure follows the same fail-safe-to-shadow policy as every other event.
-   */
-  async function persistCircuitTransitions(ctx: ExtensionContext, update: CircuitUpdate | undefined): Promise<void> {
-    if (!update) return;
-    const generation = sessionGeneration;
+  async function persistCircuitMutation(apply: CircuitMutation, current: () => boolean): Promise<CircuitTransition[]> {
+    if (!current()) return [];
+    const mutations = [...pendingCircuitMutations, { apply, reported: [] }];
     try {
-      const merged = await writeCircuitStore(circuitPath, circuits, clock());
-      // Adopt other processes' records, unless this process changed its own view meanwhile.
-      if (generation === sessionGeneration && circuits === update.store) circuits = merged;
+      const transaction = { applied: false };
+      const committed = await mutateCircuitStore(circuitPath, (latest) => {
+        let store = latest;
+        const unreported: CircuitTransition[] = [];
+        if (!current()) return { store, transitions: unreported };
+        transaction.applied = true;
+        for (const mutation of mutations) {
+          const update = mutation.apply(store);
+          const reported = new Set(mutation.reported.map((transition) => JSON.stringify(transition)));
+          unreported.push(...update.transitions.filter((transition) => !reported.has(JSON.stringify(transition))));
+          store = update.store;
+        }
+        return { store, transitions: unreported };
+      });
+      // Once the transaction applies its reducers, the result owns those observations even if
+      // the turn was superseded during rename.
+      if (!transaction.applied) return [];
+      circuits = committed.store;
+      pendingCircuitMutations = [];
+      return committed.transitions;
     } catch {
-      // The in-memory state still protects this process; the file is rewritten on the next change.
+      if (!current()) return [];
+      // Retain unwritten observations, never copies of previously persisted records. Bound the
+      // backlog if breaker storage remains unavailable for a long-running session.
+      const update = apply(circuits);
+      circuits = update.store;
+      pendingCircuitMutations = [...pendingCircuitMutations, { apply, reported: update.transitions }].slice(
+        -pendingCircuitLimit,
+      );
+      return update.transitions;
     }
-    for (const transition of update.transitions) await recordCircuitTransition(ctx, transition);
   }
 
-  /**
-   * Merges circuits another process (a sibling session or a subagent child) recorded since this
-   * session last read the file. Best-effort; the merge keeps the newest change per record.
-   */
   async function refreshCircuits(): Promise<void> {
     try {
       const disk = await readCircuitStore(circuitPath);
-      circuits = mergeCircuitStores(disk, circuits, clock());
+      circuits = pendingCircuitMutations.reduce((store, mutation) => mutation.apply(store).store, disk);
     } catch {
-      // Keep the in-memory view; it already protects this process.
+      // A transient read failure leaves the available local view intact.
     }
   }
 
-  /**
-   * Re-applies an answered request after merging the file, so a circuit another process opened before
-   * this success (but after this session last read the file) is closed rather than left excluded.
-   */
-  async function reconcileCircuitSuccess(
-    ctx: ExtensionContext,
-    success: { provider: string; modelId: string; now: number },
-  ): Promise<void> {
-    await refreshCircuits();
-    const update = recordCircuitSuccess(circuits, success);
-    if (update.store === circuits) return;
-    circuits = update.store;
-    await persistCircuitTransitions(ctx, update);
-  }
-
-  /**
-   * Reloads breaker state written by earlier sessions or other processes. Returns the cooldown
-   * expiries found on load so the caller records them once the session's mode is known.
-   */
-  async function loadCircuits(): Promise<CircuitUpdate | undefined> {
-    try {
-      circuits = await readCircuitStore(circuitPath);
-    } catch {
-      circuits = new Map();
-    }
-    const advanced = advanceCircuits(circuits, clock());
-    if (advanced.transitions.length === 0) return undefined;
-    circuits = advanced.store;
-    return advanced;
+  async function refreshRoutingCircuits(ctx: ExtensionContext, superseded: () => boolean): Promise<void> {
+    const current = () => !superseded() && leaseOwner.state.mode !== "off";
+    const generation = sessionGeneration;
+    const transitions = await enqueueCircuitWork(async () => {
+      if (!current()) return [];
+      await refreshCircuits();
+      if (!current()) return [];
+      const now = clock();
+      if (!pendingCircuitMutations.length && !advanceCircuits(circuits, now).transitions.length) return [];
+      return persistCircuitMutation((store) => advanceCircuits(store, now), current);
+    });
+    if (generation !== sessionGeneration) return;
+    for (const transition of transitions) await recordCircuitTransition(ctx, transition);
   }
 
   /** Availability transitions use their own telemetry kind so they never mix with task-quality evidence. */
@@ -2952,7 +2934,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     attemptDisposition = "unknown";
     // Re-read on every session start so a settings edit or a fresh probe takes effect on /reload.
     scope = await readRouterScope(ctx.cwd);
-    const loadedCircuits = await loadCircuits();
+    await enqueueCircuitWork(refreshCircuits);
     const branch = ctx.sessionManager.getBranch();
     // A session that already carries router state keeps it, and /reload keeps the running mode.
     // Configuration only decides what a session with no router history of its own starts as.
@@ -2983,7 +2965,6 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       }
       syncRouterTools();
       updateStatus(ctx);
-      await persistCircuitTransitions(ctx, loadedCircuits);
       return;
     }
     leaseOwner.send({
@@ -3007,7 +2988,6 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     lastUpstream = repository.upstream;
     syncRouterTools();
     updateStatus(ctx);
-    await persistCircuitTransitions(ctx, loadedCircuits);
   });
 
   pi.on("session_compact", async (_event, ctx) => {
@@ -3083,6 +3063,26 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     return { action: "continue" as const };
   });
 
+  function stopOpenCircuitStart(ctx: ExtensionContext): boolean {
+    const { mode, manualOverride, active } = leaseOwner.state;
+    if (mode !== "active" || manualOverride || active?.manualOverride || !ctx.model) return false;
+    const verdict = circuitVerdict(circuits, ctx.model.provider, ctx.model.id, clock());
+    if (verdict.usable) return false;
+    circuitDeniedStart = true;
+    ctx.abort();
+    ctx.ui.notify(
+      `No authorized route available: ${ctx.model.provider}/${ctx.model.id} has its ${verdict.reason}.`,
+      "warning",
+    );
+    return true;
+  }
+
+  function finishCircuitStart(ctx: ExtensionContext, superseded: () => boolean, unroutableReason?: string): void {
+    if (superseded() || circuitDeniedStart || stopOpenCircuitStart(ctx) || unroutableReason === undefined) return;
+    const notice = leaseOwner.state.mode === "shadow" ? "Shadow routing skipped" : "Router retained current model";
+    ctx.ui.notify(`${notice}: ${unroutableReason}`, "warning");
+  }
+
   // Pi 1.1.0 fired this hook only for user prompts. Pi 1.3.0 and later (1.6.0 included) also fire it for idle custom runs
   // (`triggerTurn`, including the router's own and other extensions' follow-ups), which carry no prompt
   // or new user intent. They bypass this path: the custom branch below drains deferred corrections,
@@ -3109,8 +3109,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         pending.gate = { action: "new_task", reason: "hard boundary: post_push", hardBoundary: "post_push" };
       }
       lastUpstream = repository.upstream;
-      // Routing below reads the circuits synchronously, so pick up other processes' trips first.
-      await refreshCircuits();
+      await refreshRoutingCircuits(ctx, superseded);
       if (superseded()) return;
       if (pending) {
         lastRoute = { boundaryReason: pending.gate.reason };
@@ -3228,9 +3227,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
               modelSnapshotId: registrySnapshotId(routed.registry),
             },
           );
-          const notice =
-            leaseOwner.state.mode === "shadow" ? "Shadow routing skipped" : "Router retained current model";
-          ctx.ui.notify(`${notice}: ${routed.decision.reason}`, "warning");
+          finishCircuitStart(ctx, superseded, routed.decision.reason);
           return;
         }
         const now = new Date().toISOString();
@@ -3370,12 +3367,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         },
       };
     } finally {
+      finishCircuitStart(ctx, superseded);
       syncRouterTools();
       ctx.ui.setWorkingMessage();
     }
   };
 
   pi.on("before_agent_start", async (event, ctx) => {
+    circuitDeniedStart = false;
     // Custom runs do not create new user intent. They still need the complete tuple's
     // prompt, including a correction deferred from the previous run.
     if (event.messageType === "custom") {
@@ -3397,10 +3396,17 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     ctx: ExtensionContext,
   ): Promise<{ systemPrompt: string } | undefined> {
     const epoch = leaseOwner.epoch;
+    await refreshRoutingCircuits(ctx, () => leaseOwner.epoch !== epoch);
+    if (leaseOwner.epoch !== epoch) return;
     await drainSecondaryReconciliation(ctx, { kind: "before_first_request" });
     let active = leaseOwner.state.active;
-    if (!active || active.executionFailed || active.manualOverride || leaseOwner.epoch !== epoch) return;
+    if (leaseOwner.epoch !== epoch) return;
+    if (!active || active.executionFailed || active.manualOverride) {
+      stopOpenCircuitStart(ctx);
+      return;
+    }
     active = await prepareActiveLeaseForTurn(ctx, active, undefined);
+    if (leaseOwner.epoch !== epoch || stopOpenCircuitStart(ctx)) return;
     if (!active || active.executionFailed || !leaseOwner.owns(active, epoch)) return;
     const profile = PROMPT_PROFILES.find((candidate) => candidate.id === active.promptProfileId);
     if (!profile) return;
@@ -3552,6 +3558,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   pi.on("turn_start", () => {
     insideProviderTurn = true;
     if (leaseOwner.state.mode === "off") return;
+    lastProviderFailure = undefined;
+    lastProviderStatus = undefined;
     attemptTurns++;
   });
 
@@ -3640,13 +3648,44 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   });
 
   pi.on("after_provider_response", (event) => {
-    if (leaseOwner.state.mode === "off") return;
-    // An invalid/expired token is endpoint availability failure just like a rate
-    // limit: move to the next authorized provider instead of failing the lease.
-    if (event.status === 401 || event.status === 403 || event.status === 429 || event.status >= 500) {
+    if (leaseOwner.state.mode === "off" || circuitDeniedStart) return;
+    // Include successful HTTP retries so an earlier failure cannot taint the finalized response.
+    lastProviderStatus = event.status;
+    lastProviderFailure = classifyAvailabilitySignal({ status: event.status }) ? "availability" : undefined;
+  });
+
+  pi.on("message_end", async ({ message }, ctx) => {
+    if (leaseOwner.state.mode === "off" || circuitDeniedStart || !assistantMessage(message)) return;
+    const status = lastProviderStatus;
+    lastProviderStatus = undefined;
+    const { provider, model: modelId, stopReason, errorMessage, diagnostics } = message;
+    if (!provider || !modelId) return;
+    const now = clock();
+    let apply: CircuitMutation;
+    if (stopReason === "error") {
+      // Pi's raw HTTP hook has no response ID. Prefer a status on the assistant message itself and
+      // use the latest turn-scoped status as a fallback for providers that omit it.
+      const diagnosticStatus = diagnostics?.find(({ type }) => type === "bedrock_response_failure")?.details?.status;
+      const messageEvidence = errorMessage === undefined ? {} : { errorMessage };
+      const signal =
+        typeof diagnosticStatus === "number"
+          ? classifyAvailabilitySignal({ ...messageEvidence, status: diagnosticStatus })
+          : (classifyAvailabilitySignal(messageEvidence) ??
+            (status === undefined ? undefined : classifyAvailabilitySignal({ status })));
+      if (!signal) return;
       lastProviderFailure = "availability";
-      lastProviderStatus = event.status;
+      apply = (store) => recordCircuitFailure(store, { provider, modelId, signal, now });
+    } else if (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse") {
+      lastProviderFailure = undefined;
+      apply = (store) => recordCircuitSuccess(store, { provider, modelId, now });
+    } else {
+      return;
     }
+    const generation = sessionGeneration;
+    const current = () => generation === sessionGeneration;
+    const transitions = await enqueueCircuitWork(() => persistCircuitMutation(apply, current));
+    if (!current()) return;
+    for (const transition of transitions) await recordCircuitTransition(ctx, transition);
   });
 
   pi.on("agent_end", async (event, ctx) => {
@@ -3656,6 +3695,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     const leaseEpoch = leaseOwner.epoch;
     // Settlement compares against this, so input arriving after the run ended supersedes its lifecycle work.
     runEndEpoch = leaseEpoch;
+    if (circuitDeniedStart) {
+      attemptDisposition = "aborted";
+      return;
+    }
     if (leaseOwner.state.mode === "off") return;
     const active = leaseOwner.state.active;
     if (!active || active.executionFailed) return;
@@ -3676,12 +3719,6 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     const attemptedProvider = last?.provider ?? active.selected.provider;
     const attemptedModel = last?.model ?? active.selected.modelId;
     const wallTimeMs = attemptStartedAt > 0 ? Date.now() - attemptStartedAt : 0;
-    // Update availability health before any await, so the fallback below already sees a tripped circuit.
-    const circuitTransitions = observeCircuitOutcome(last, isActiveAttempt, attemptedProvider, attemptedModel);
-    const circuitSuccess =
-      last?.stopReason === "stop" || last?.stopReason === "length" || last?.stopReason === "toolUse"
-        ? { provider: attemptedProvider, modelId: attemptedModel, now: clock() }
-        : undefined;
     const accumulatedCost = (accumulatedTaskCosts.get(active.taskId) ?? 0) + (isActiveAttempt ? cost : 0);
     if (isActiveAttempt) accumulatedTaskCosts.set(active.taskId, accumulatedCost);
     const accumulatedStartedAt =
@@ -3736,8 +3773,6 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         modelSnapshotId: active.modelSnapshotId,
       },
     );
-    await persistCircuitTransitions(ctx, circuitTransitions);
-    if (circuitSuccess) await reconcileCircuitSuccess(ctx, circuitSuccess);
     const afterRecording: TaskLease | undefined = leaseOwner.state.active;
     if (afterRecording?.taskId !== active.taskId) {
       // The lease was replaced while the outcome was being recorded (for example, new input revoked a running
