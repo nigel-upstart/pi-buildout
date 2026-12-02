@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
-import { fauxAssistantMessage, fauxToolCall, getModel, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  getModel,
+  registerApiProvider,
+  registerFauxProvider,
+  unregisterApiProviders,
+} from "@earendil-works/pi-ai/compat";
+import { classifyTaskPrimary } from "./classifier.ts";
 import { ClassifierCandidatesError } from "./core/classifier-failure.ts";
 import { conservativeFeatures } from "./core/features.ts";
 import {
@@ -988,6 +996,57 @@ describe("transportFromCandidates", () => {
     assert.deepEqual(attempted, ["openai-codex"]);
   });
 
+  for (const [name, errorCategory] of [
+    ["AbortError", "aborted"],
+    ["TimeoutError", "transport_timeout"],
+  ]) {
+    it(`preserves endpoint diagnostics after terminal ${name}`, async () => {
+      const cancellation = new Error("private cancellation detail");
+      cancellation.name = name;
+      const candidates = [
+        candidate("openai-codex", "gpt-6-luna", "openai"),
+        candidate("openai", "gpt-6-luna", "openai"),
+        candidate("amazon-bedrock", "openai.gpt-6-luna", "openai"),
+      ];
+      const attempted = [];
+      const observations = [];
+      const primary = transportFromCandidates(candidates, async ({ model }) => {
+        attempted.push(model.provider);
+        if (model.provider === "openai-codex") throw rateLimitError(model.provider);
+        throw cancellation;
+      });
+
+      await assert.rejects(
+        classifyTaskPrimary({
+          prompt: "Explain this function",
+          synopsis: {},
+          primary,
+          onAttempt: (observation) => observations.push(observation),
+        }),
+        (error) => error === cancellation,
+      );
+      assert.deepEqual(attempted, ["openai-codex", "openai"]);
+      const [started, completed] = observations;
+      assert.equal(observations.length, 2);
+      assert.equal(started.state, "started");
+      assert.equal(completed.outcome, "cancelled");
+      assert.equal(completed.errorCategory, errorCategory);
+      assert.deepEqual(
+        completed.candidates.map(({ provider, outcome, category, httpStatusClass }) => [
+          provider,
+          outcome,
+          category,
+          httpStatusClass,
+        ]),
+        [
+          ["openai-codex", "failure", "rate_limited", "4xx"],
+          ["openai", "failure", errorCategory, undefined],
+        ],
+      );
+      assert.ok(!JSON.stringify(observations).includes(cancellation.message));
+    });
+  }
+
   it("throws immediately when no endpoint is configured for the required stage", async () => {
     const transport = transportFromCandidates([], async () => {
       throw new Error("should never be called");
@@ -1110,6 +1169,43 @@ describe("classifier endpoint failure categories", () => {
     });
     assert.equal(result.attempts[0].errorCategory, "unsupported_api");
     assert.equal(result.attempts[0].candidates[0].category, "unsupported_api");
+  });
+
+  it("classifies thrown SDK status metadata and prefers an observed HTTP failure", async () => {
+    const api = "router-classifier-sdk-error-test";
+    const model = { ...getModel("anthropic", "claude-haiku-4-5"), api };
+    for (const { metadata, responseStatus, errorCategory, httpStatusClass } of [
+      { metadata: { status: 403 }, errorCategory: "auth", httpStatusClass: "4xx" },
+      { metadata: { statusCode: 429 }, responseStatus: 200, errorCategory: "rate_limited", httpStatusClass: "4xx" },
+      { metadata: { $metadata: { httpStatusCode: 503 } }, errorCategory: "server_error", httpStatusClass: "5xx" },
+      { metadata: { status: 403 }, responseStatus: 503, errorCategory: "server_error", httpStatusClass: "5xx" },
+    ]) {
+      const stream = (_model, _context, options) => {
+        if (responseStatus !== undefined) options.onResponse({ status: responseStatus });
+        throw Object.assign(new Error("Denied"), metadata);
+      };
+      registerApiProvider({ api, stream, streamSimple: stream }, api);
+      try {
+        const result = await classifyTaskWithPi({
+          ctx: {
+            modelRegistry: {
+              find: () => model,
+              getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fixture" }),
+            },
+          },
+          registry: [snapshot("anthropic", model.id)],
+          prompt: "Explain this function",
+          synopsis: {},
+        });
+        const [attempt] = result.attempts;
+        assert.equal(attempt.errorCategory, errorCategory);
+        assert.equal(attempt.httpStatusClass, httpStatusClass);
+        assert.equal(attempt.candidates[0].category, errorCategory);
+        assert.equal(attempt.candidates[0].httpStatusClass, httpStatusClass);
+      } finally {
+        unregisterApiProviders(api);
+      }
+    }
   });
 
   it("records the HTTP status class of a rejected provider request", async (t) => {

@@ -3,6 +3,7 @@ import type { Api, Model, Tool } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   CLASSIFIER_TOOL_NAME,
+  classifierCancellationCategory,
   classifyTaskPrimary,
   classifyTaskSecondary,
   isClassifierCancellationError,
@@ -229,13 +230,23 @@ export function transportFromCandidates(
         outcomes.push({ ...identity, outcome: "success", latencyMs: Math.round(performance.now() - started) });
         return { ...result, candidates: outcomes };
       } catch (error) {
-        if (request.signal?.aborted || isClassifierCancellationError(error)) throw error;
+        const cancelled = request.signal?.aborted === true || isClassifierCancellationError(error);
         outcomes.push({
           ...identity,
           outcome: "failure",
-          ...classifierFailureOf(error),
+          ...(cancelled
+            ? { category: classifierCancellationCategory(error, request.signal) }
+            : classifierFailureOf(error)),
           latencyMs: Math.round(performance.now() - started),
         });
+        if (cancelled) {
+          try {
+            request.onCancelledCandidates?.(outcomes);
+          } catch {
+            // Diagnostics must never replace the caller's original cancellation.
+          }
+          throw error;
+        }
         failures.push(`${candidateLabel(candidate)}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
@@ -281,14 +292,15 @@ async function callClassifierModel(
   // provider may retry, and a payload rejection means the endpoint's API cannot force a tool call.
   let httpStatus: number | undefined;
   let payloadRejected = false;
-  const failure = (message: string, diagnosticStatus?: number) => {
-    // Prefer the observed HTTP response; Bedrock instead reports its SDK status as a diagnostic.
-    const status = httpStatus !== undefined && httpStatus >= 400 ? httpStatus : (diagnosticStatus ?? httpStatus);
+  const failure = (error: unknown, diagnosticStatus?: number) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (payloadRejected) return new ClassifierEndpointError(message, { category: "unsupported_api" });
+    // Prefer an observed HTTP failure. Bedrock can report a status in a diagnostic, and a thrown
+    // SDK error can carry structured status metadata even when no HTTP failure was observed.
+    const status = httpStatus !== undefined && httpStatus >= 400 ? httpStatus : diagnosticStatus;
     return new ClassifierEndpointError(
       message,
-      payloadRejected
-        ? { category: "unsupported_api" }
-        : categorizeProviderFailure({ ...(status === undefined ? {} : { status }), message }),
+      status === undefined ? classifierFailureOf(error) : categorizeProviderFailure({ status, message }),
     );
   };
   const response = await completeSimple(
@@ -325,8 +337,8 @@ async function callClassifierModel(
       },
     },
   ).catch((error: unknown) => {
-    if (isClassifierCancellationError(error)) throw error;
-    throw failure(error instanceof Error ? error.message : String(error));
+    if (request.signal?.aborted || isClassifierCancellationError(error)) throw error;
+    throw failure(error);
   });
   if (response.stopReason === "aborted") {
     const error = new Error(response.errorMessage ?? "Classifier stopped with aborted");

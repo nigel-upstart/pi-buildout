@@ -21,6 +21,8 @@ export type ClassifierRequest = {
   toolName: typeof CLASSIFIER_TOOL_NAME;
   toolSchema: typeof TaskFeaturesSchema;
   signal?: AbortSignal;
+  /** Reports endpoint diagnostics before a transport rethrows the original cancellation. */
+  onCancelledCandidates?: (candidates: ClassifierCandidateOutcome[]) => void;
 };
 
 type ClassifierTransportResult = {
@@ -44,6 +46,11 @@ export type ClassifierTransport = (request: ClassifierRequest) => Promise<Classi
 
 export function isClassifierCancellationError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+export function classifierCancellationCategory(error: unknown, signal?: AbortSignal): "aborted" | "transport_timeout" {
+  const cancellation: unknown = isClassifierCancellationError(error) ? error : signal?.reason;
+  return cancellation instanceof Error && cancellation.name === "TimeoutError" ? "transport_timeout" : "aborted";
 }
 
 export type ClassifierAttempt = {
@@ -202,9 +209,16 @@ async function runStage(
 ): Promise<{ features?: TaskFeatures; vendor?: ModelVendor }> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     observeAttempt(onAttempt, { stage, try: attempt, state: "started" });
+    let candidates: ClassifierCandidateOutcome[] | undefined;
     try {
       signal?.throwIfAborted();
-      const response = await transport(buildClassifierRequest(stage, prompt, synopsis, signal));
+      const response = await transport({
+        ...buildClassifierRequest(stage, prompt, synopsis, signal),
+        onCancelledCandidates: (outcomes) => {
+          candidates = outcomes;
+        },
+      });
+      candidates = response.candidates;
       signal?.throwIfAborted();
       const validation = validateTaskFeatures(response.arguments);
       const diagnostics = {
@@ -236,7 +250,14 @@ async function runStage(
       if (validation.success) return { features: validation.value, vendor: response.vendor };
     } catch (error) {
       if (signal?.aborted || isClassifierCancellationError(error)) {
-        observeAttempt(onAttempt, { stage, try: attempt, state: "completed", outcome: "cancelled" });
+        observeAttempt(onAttempt, {
+          stage,
+          try: attempt,
+          state: "completed",
+          outcome: "cancelled",
+          errorCategory: classifierCancellationCategory(error, signal),
+          ...(candidates ? { candidates } : {}),
+        });
         throw error;
       }
       const failure = classifierFailureOf(error);
