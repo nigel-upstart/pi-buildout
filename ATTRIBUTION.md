@@ -1231,7 +1231,10 @@ metadata only, not the raw stream or an OpenTelemetry exporter. The OpenAI refer
 can differ from the request and that `response.completed` carries the response object. This is API use with original
 code; no source was copied. Provider registration, OAuth, core header assembly, and transport selection remain with Pi.
 The expiry also disables transport tracing for retained constructors; Pi's provider can cache a WebSocket constructor.
-Connection lifetime and reuse remain unchanged.
+Connection lifetime and reuse remain unchanged. The internal npm package uses the standard `pi.extensions` manifest and
+one-invocation `--extension npm:…` option described in Pi's
+[v1.7.0 package documentation](https://github.com/earendil-works/pi/blob/fb0fe823539f6d04850f6e34748c01f01f212e1f/packages/coding-agent/docs/packages.md).
+No package manager or loader code was adopted.
 
 [codex-responses-create]: https://developers.openai.com/api/reference/resources/responses/methods/create
 [codex-responses-events]: https://developers.openai.com/api/reference/resources/responses/streaming-events
