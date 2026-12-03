@@ -6204,7 +6204,7 @@ describe("routerExtension", () => {
           result.ctx,
         );
         // Pi's retry calls agent.continue(): agent_start fires, before_agent_start does not.
-        result.hooks.get("agent_start")({}, result.ctx);
+        await result.hooks.get("agent_start")({}, result.ctx);
       };
       const active = await runAdapterTurn({ ...configured, mode: "active", sessionId: "circuit-retry-active" });
       active.hooks.get("agent_start")({}, active.ctx);
@@ -6224,6 +6224,48 @@ describe("routerExtension", () => {
       shadow.hooks.get("agent_start")({}, shadow.ctx);
       for (let i = 0; i < 3; i++) await failRetry(shadow);
       assert.equal(shadow.abortCount, 0, "shadow mode never stops Pi");
+    });
+
+    it("re-reads shared state before a built-in retry and lets a client error outrank free text", async () => {
+      const path = await circuitFile();
+      const result = await runAdapterTurn({
+        models: standardRoutingModels(),
+        circuitStatePath: path,
+        now: () => T0 + 1_000,
+        prepareTurn: false,
+        mode: "active",
+        sessionId: "circuit-retry-shared",
+      });
+      const endpoint = { provider: result.ctx.model.provider, model: result.ctx.model.id };
+      await result.hooks.get("agent_start")({}, result.ctx);
+      result.hooks.get("turn_start")({}, result.ctx);
+      result.hooks.get("after_provider_response")({ status: 400, headers: {} });
+      await result.hooks.get("message_end")(
+        {
+          message: { role: "assistant", ...endpoint, stopReason: "error", errorMessage: "Too many requests in batch" },
+        },
+        result.ctx,
+      );
+      assert.equal(
+        await readFile(path, "utf8").catch(() => undefined),
+        undefined,
+        "a 400 is not an availability failure",
+      );
+
+      result.hooks.get("turn_start")({}, result.ctx);
+      result.hooks.get("after_provider_response")({ status: 503, headers: {} });
+      await result.hooks.get("message_end")(
+        { message: { role: "assistant", ...endpoint, stopReason: "error" } },
+        result.ctx,
+      );
+      // Another process opens the circuit during Pi's retry delay.
+      await writeFile(
+        path,
+        JSON.stringify({ schemaVersion: 1, records: [openEndpoint(endpoint.provider, endpoint.model, T0 + 60_000)] }),
+        "utf8",
+      );
+      await result.hooks.get("agent_start")({}, result.ctx);
+      assert.equal(result.abortCount, 1);
     });
 
     it("reads another process's circuit state for /route scope without writing it", async () => {

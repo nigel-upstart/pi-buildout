@@ -3551,7 +3551,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     );
   });
 
-  pi.on("agent_start", (_event, ctx) => {
+  pi.on("agent_start", async (_event, ctx) => {
     // Run-phase bookkeeping tracks Pi itself, so it stays accurate while off for use after re-enable.
     agentRunPhase = "active";
     runEndEpoch = undefined;
@@ -3570,9 +3570,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     potentiallyMutatingCalls.clear();
     if (availabilityFailureAwaitingRetry) {
       availabilityFailureAwaitingRetry = false;
-      // A retry that would dispatch to an open circuit stops here. A fallback already applied by
-      // agent_end, shadow mode, and manual overrides pass through, as at before_agent_start.
-      stopOpenCircuitStart(ctx);
+      // Pi awaits this hook before the retry's request. Another process may have opened the circuit
+      // during the retry delay, so read the shared state (without writing it) first. A retry that
+      // would dispatch to an open circuit stops here; a fallback already applied by agent_end,
+      // shadow mode, and manual overrides pass through, as at before_agent_start.
+      const epoch = leaseOwner.epoch;
+      await enqueueCircuitWork(refreshCircuits);
+      if (leaseOwner.epoch === epoch) stopOpenCircuitStart(ctx);
     }
   });
 
@@ -3688,11 +3692,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       // use the latest turn-scoped status as a fallback for providers that omit it.
       const diagnosticStatus = diagnostics?.find(({ type }) => type === "bedrock_response_failure")?.details?.status;
       const messageEvidence = errorMessage === undefined ? {} : { errorMessage };
+      // A client-error status for this turn outranks free text such as "Too many requests in batch".
+      const clientError =
+        status !== undefined && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
       const signal =
         typeof diagnosticStatus === "number"
           ? classifyAvailabilitySignal({ ...messageEvidence, status: diagnosticStatus })
-          : (classifyAvailabilitySignal(messageEvidence) ??
-            (status === undefined ? undefined : classifyAvailabilitySignal({ status })));
+          : clientError
+            ? classifyAvailabilitySignal({ ...messageEvidence, status })
+            : (classifyAvailabilitySignal(messageEvidence) ??
+              (status === undefined ? undefined : classifyAvailabilitySignal({ status })));
       if (!signal) return;
       lastProviderFailure = "availability";
       availabilityFailureAwaitingRetry = true;
