@@ -471,7 +471,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   type CircuitMutation = (store: CircuitStore) => CircuitUpdate;
   type PendingCircuitMutation = { apply: CircuitMutation; reported: CircuitTransition[] };
   // Refreshes and observations share a queue so a delayed disk read cannot replace a newer view.
-  const pendingCircuitLimit = options.circuitBacklogLimit ?? 1024;
+  const pendingCircuitLimit =
+    options.circuitBacklogLimit !== undefined &&
+    Number.isInteger(options.circuitBacklogLimit) &&
+    options.circuitBacklogLimit > 0
+      ? options.circuitBacklogLimit
+      : 1024;
   let circuitWork = Promise.resolve();
   let circuits: CircuitStore = new Map();
   let pendingCircuitMutations: PendingCircuitMutation[] = [];
@@ -2151,6 +2156,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     // fallback telemetry cannot replace the lease, defeat the ownership checks below, and start a turn on
     // the failed selection.
     cancelReview();
+    // Another process may have opened or closed a fallback rung since this session last read the
+    // shared state. Read it (without writing) and give up if the lease changed meanwhile.
+    await enqueueCircuitWork(refreshCircuits);
+    if (leaseOwner.epoch !== leaseEpoch || leaseOwner.state.active !== active) return;
     const fallback = resolveFallback(active, failure, new Date().toISOString(), {
       ...options,
       excluded: circuitExcluded,
@@ -3868,7 +3877,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       attemptDisposition = "failed";
       const failure = lastProviderFailure ?? "model_error";
       lastProviderFailure = undefined;
-      const skipProvider = isProviderSkipError(last?.errorMessage) ? attemptedProvider : undefined;
+      const skipProvider = isProviderSkipError(last?.errorMessage, failure === "availability")
+        ? attemptedProvider
+        : undefined;
       await transitionFallback(ctx, failure, true, skipProvider ? { skipProvider } : undefined);
     } else if (deterministicVerificationFailed || planValidationMissing) {
       attemptDisposition = "failed";

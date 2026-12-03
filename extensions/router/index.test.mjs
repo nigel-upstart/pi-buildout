@@ -756,7 +756,8 @@ async function flushMicrotasks() {
 }
 
 async function waitUntil(predicate) {
-  for (let attempt = 0; attempt < 20; attempt++) {
+  // Fallback and routing paths read the circuit state file, so allow for real file I/O.
+  for (let attempt = 0; attempt < 100; attempt++) {
     if (predicate()) return;
     await new Promise(setImmediate);
   }
@@ -6500,7 +6501,9 @@ describe("routerExtension", () => {
       const operatorModel = fixture.ctx.modelRegistry.find("openai-codex", "gpt-6-sol");
       await fixture.hooks.get("model_select")({ model: operatorModel, source: "set" }, fixture.ctx);
       await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "stop" });
-      [record] = await readCircuitFile(path);
+      record = (await readCircuitFile(path)).find(
+        ({ scope, provider }) => scope === "provider" && provider === "openai-codex",
+      );
       assert.deepEqual([record.state, record.consecutiveFailures], ["closed", 0]);
       assert.deepEqual(
         fixture.telemetryEvents
@@ -6511,6 +6514,26 @@ describe("routerExtension", () => {
           ["provider", "open", "closed"],
         ],
       );
+    });
+
+    it("reads shared state before resolving a fallback rung", async () => {
+      const path = await circuitFile();
+      const fixture = circuitLeaseFixture({ circuitStatePath: path, now: () => T0 + 1_000 });
+      await fixture.hooks.get("session_start")({ reason: "reload" }, fixture.ctx);
+      // Another process opens the next rung's endpoint after this session last read the file.
+      await writeFile(
+        path,
+        JSON.stringify({ schemaVersion: 1, records: [openEndpoint("openai-codex", "gpt-6-sol")] }),
+        "utf8",
+      );
+      // A model error carries no availability signal, so nothing is written before fallback.
+      await fixture.endAttempt({
+        provider: "openai-codex",
+        model: "gpt-6-sol",
+        stopReason: "error",
+        errorMessage: "The model produced an invalid response",
+      });
+      assert.equal(fixture.latestLease().selected.provider, "anthropic");
     });
 
     it("closes a provider another process opened before this session's answered request", async () => {

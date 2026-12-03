@@ -87,11 +87,16 @@ describe("ordinary fallback", () => {
     // Pi 1.6.0's Codex stream-open message for every 429: skip the provider in-lease, but it is not
     // definitive quota evidence for the cross-lease breaker.
     const codexLimit = "You have hit your ChatGPT usage limit (plus plan). Try again in ~12 min.";
-    assert.equal(isProviderSkipError(codexLimit), true);
+    assert.equal(isProviderSkipError(codexLimit, true), true);
+    // A request error that quotes the sentence is not Pi's 429.
+    assert.equal(
+      isProviderSkipError(`Invalid tool schema: description must not contain '${codexLimit}'`, false),
+      false,
+    );
     assert.equal(isProviderQuotaExhaustionError(codexLimit), false);
-    assert.equal(isProviderSkipError("Codex error: The usage limit has been reached"), true);
-    assert.equal(isProviderSkipError("Rate limit exceeded"), false);
-    assert.equal(isProviderSkipError(undefined), false);
+    assert.equal(isProviderSkipError("Codex error: The usage limit has been reached", false), true);
+    assert.equal(isProviderSkipError("Rate limit exceeded", true), false);
+    assert.equal(isProviderSkipError(undefined, true), false);
 
     // Initial failure on openai-codex skips all 3 remaining openai-codex fallbacks directly to anthropic
     const skipped = resolveFallback(lease, "model_error", "2026-07-17T00:01:00.000Z", {

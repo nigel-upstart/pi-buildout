@@ -291,6 +291,8 @@ describe("circuit breaker persistence", () => {
       ],
     });
     assert.deepEqual([...parsed.keys()], ["provider:anthropic"]);
+    // The malformed duplicates share the valid record's key; none of them may replace it.
+    assert.deepEqual(parsed.get("provider:anthropic"), valid);
   });
 
   it("ignores an older queued quota failure after a newer success closes the circuit", () => {

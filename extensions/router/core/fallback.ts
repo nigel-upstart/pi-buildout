@@ -23,10 +23,15 @@ export function isProviderQuotaExhaustionError(errorMessage?: string): boolean {
  */
 const PI_CODEX_USAGE_LIMIT_MESSAGE = /\bYou have hit your ChatGPT usage limit\b/;
 
-/** Whether in-lease fallback should skip the failed provider's remaining candidates. */
-export function isProviderSkipError(errorMessage?: string): boolean {
+/**
+ * Whether in-lease fallback should skip the failed provider's remaining candidates. The Codex message
+ * counts only when the response was classified as an availability failure (Pi's 429), not when a
+ * request error merely quotes it.
+ */
+export function isProviderSkipError(errorMessage: string | undefined, availabilityFailure: boolean): boolean {
   if (!errorMessage) return false;
-  return isProviderQuotaExhaustionError(errorMessage) || PI_CODEX_USAGE_LIMIT_MESSAGE.test(errorMessage);
+  if (isProviderQuotaExhaustionError(errorMessage)) return true;
+  return availabilityFailure && PI_CODEX_USAGE_LIMIT_MESSAGE.test(errorMessage);
 }
 
 export type FallbackResolution =
