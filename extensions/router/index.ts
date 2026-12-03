@@ -229,7 +229,7 @@ const PLANNING_VALIDATOR_TOOL_NAME = "submit_implementation_plan";
 
 /**
  * Advertise each safety validator only in the lifecycle phase that accepts it. Sync at every lifecycle transition,
- * including generated turns: Pi <=1.1.0 skipped before_agent_start, and Pi 1.3.0 custom starts bypass
+ * including generated turns: Pi <=1.1.0 skipped before_agent_start, and Pi >=1.3.0 (through 1.6.0) custom starts bypass
  * user-prompt preparation, only re-preparing an active lease. Tool exposure must not depend on that hook.
  */
 export function activeToolsForSafetyLifecycle(
@@ -437,13 +437,13 @@ export function supportsRouterPiVersion(version: string): boolean {
   const [, major = "0", minor = "0", patch = "0", prerelease] = match;
   return (
     BigInt(major) > 1n ||
-    (BigInt(major) === 1n && (BigInt(minor) > 2n || (BigInt(minor) === 2n && (BigInt(patch) > 0n || !prerelease))))
+    (BigInt(major) === 1n && (BigInt(minor) > 6n || (BigInt(minor) === 6n && (BigInt(patch) > 0n || !prerelease))))
   );
 }
 
 export default function routerExtension(pi: ExtensionAPI, options: RouterExtensionOptions = {}): void {
   if (!supportsRouterPiVersion(VERSION)) {
-    throw new Error(`The model-aware router requires Pi >=1.2.0 (found ${VERSION})`);
+    throw new Error(`The model-aware router requires Pi >=1.6.0 (found ${VERSION})`);
   }
   /**
    * The operator's model scope and last probe results, read once per session. Routing derives its
@@ -1896,7 +1896,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     };
   }
 
-  // Mirror Pi 1.3.0's model-switch effort: the per-model setting, else the default setting, else the
+  // Mirror Pi's model-switch effort (unchanged from 1.3.0 through 1.6.0; pi-contract.test.mjs pins it): the per-model setting, else the default setting, else the
   // current level, clamped to the target's supported levels. Undefined when settings are unavailable.
   function modelSwitchDefaultEffort(target: Model<Api>, levelAtSwitch: string): string | undefined {
     const settings = (pi as Partial<Pick<ExtensionAPI, "getSettings">>).getSettings?.();
@@ -2652,7 +2652,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   pi.registerTool({
     name: "submit_action_plan",
     label: "Submit advisory action plan",
-    description: "Submit a concrete action plan during planning for independent pre-action review.",
+    description:
+      "Submit a concrete action plan during planning for independent pre-action review. Before calling, check that every steps[].target exactly matches an entry in targets; add any missing target to targets rather than broadening an existing one.",
     parameters: ActionPlanSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const active = leaseOwner.state.active;
@@ -2890,7 +2891,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   });
 
   pi.on("input", (event, ctx) => {
-    // Custom continuations bypass input (even on Pi 1.3.0), so lifecycle transitions synchronize
+    // Custom continuations bypass input (still true on Pi 1.6.0), so lifecycle transitions synchronize
     // the phase-valid validators themselves. In shadow and off modes, neither is declared.
     syncRouterTools();
     if (leaseOwner.state.mode === "off") return { action: "continue" as const };
@@ -2932,7 +2933,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     return { action: "continue" as const };
   });
 
-  // Pi 1.1.0 fired this hook only for user prompts. Pi 1.3.0 also fires it for idle custom runs
+  // Pi 1.1.0 fired this hook only for user prompts. Pi 1.3.0 and later (1.6.0 included) also fire it for idle custom runs
   // (`triggerTurn`, including the router's own and other extensions' follow-ups), which carry no prompt
   // or new user intent. They bypass this path: the custom branch below drains deferred corrections,
   // prepares the active lease (switching model and effort), and compiles its prompt profile.

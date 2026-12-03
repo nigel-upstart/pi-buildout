@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const installer = join(root, "scripts", "install-extensions.sh");
+const unpatchedVersion = "9.9.9";
 
-async function fixture(context, version = "1.1.0", name = "@earendil-works/pi-coding-agent") {
+async function fixture(context, version = "1.6.0", name = "@earendil-works/pi-coding-agent") {
   const directory = await mkdtemp(join(tmpdir(), "pi-version-installer-"));
   context.after(() => rm(directory, { force: true, recursive: true }));
   const agent = join(directory, "agent");
@@ -42,24 +43,24 @@ function run(layout, args = ["--skip-extensions"], overrides = {}) {
   });
 }
 
-test("installer rejects Pi below 1.0.1 before changing extensions, even when patching is skipped", async (context) => {
-  for (const version of ["0.87.1", "0.99.2", "1.0.0", "1.0.1-rc.1"]) {
+test("installer rejects Pi below 1.6.0 in all modes without changing installed extensions", async (context) => {
+  for (const version of ["0.87.1", "1.0.3", "1.2.0", "1.5.2", "1.6.0-rc.1"]) {
     const layout = await fixture(context, version);
-    const extensions = join(layout.agent, "extensions");
-    await mkdir(extensions);
-    await writeFile(join(extensions, "keep.ts"), "keep me\n");
-    for (const args of [[], ["--skip-skill-loading-patch"]]) {
+    const installed = join(layout.agent, "extensions", "router", "index.ts");
+    await mkdir(dirname(installed), { recursive: true });
+    await writeFile(installed, "old router\n");
+    for (const args of [[], ["--skip-skill-loading-patch"], ["--skip-extensions"]]) {
       const result = run(layout, args);
       assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /Unsupported Pi version .*Pi >=1\.0\.1 is required/u);
-      assert.equal(await readFile(join(extensions, "keep.ts"), "utf8"), "keep me\n");
+      assert.match(result.stderr, /Unsupported Pi version .*Pi >=1\.6\.0 is required/u);
+      assert.equal(await readFile(installed, "utf8"), "old router\n");
     }
   }
 });
 
 test("installer rejects malformed versions and an explicit unrelated package", async (context) => {
   const layout = await fixture(context);
-  for (const version of ["not-a-version", "1.0", "1.1.0-..", "1.1.0+..", "1.1.0-01", "1.1.0-rc.01", null]) {
+  for (const version of ["not-a-version", "1.6", "1.6.0-..", "1.6.0+..", "1.6.0-01", "1.6.0-rc.01", null]) {
     await writeFile(
       join(layout.packageRoot, "package.json"),
       JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }),
@@ -72,7 +73,7 @@ test("installer rejects malformed versions and an explicit unrelated package", a
   }
   await writeFile(
     join(layout.packageRoot, "package.json"),
-    JSON.stringify({ name: "another-package", version: "1.1.0" }),
+    JSON.stringify({ name: "another-package", version: "1.6.0" }),
   );
   assert.match(
     run(layout, [], { PI_PACKAGE_DIR: layout.packageRoot }).stderr,
@@ -80,25 +81,8 @@ test("installer rejects malformed versions and an explicit unrelated package", a
   );
 });
 
-test("router installation rejects Pi releases before 1.2.0 without changing installed extensions", async (context) => {
-  for (const version of ["1.0.1", "1.1.0", "1.2.0-rc.1"]) {
-    const layout = await fixture(context, version);
-    const installed = join(layout.agent, "extensions", "router", "index.ts");
-    await mkdir(dirname(installed), { recursive: true });
-    await writeFile(installed, "old router\n");
-    for (const args of [[], ["--skip-skill-loading-patch"]]) {
-      const result = run(layout, args);
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /installing extensions requires Pi >=1\.2\.0/u);
-      assert.equal(await readFile(installed, "utf8"), "old router\n");
-    }
-    const patchOnly = run(layout, ["--skip-extensions"]);
-    assert.doesNotMatch(patchOnly.stderr, /installing extensions requires Pi/u);
-  }
-});
-
-test("installer accepts the 1.0.1 patch-only boundary and newer versions before checking patch availability", async (context) => {
-  for (const version of ["1.0.1", "1.0.1+build.1", "1.0.2", "1.1.0-rc.1", "1.1.0+01", "2.0.0"]) {
+test("installer accepts 1.6.0 builds and newer versions before checking patch availability", async (context) => {
+  for (const version of ["1.6.0+build.1", "1.6.0+01", "1.6.1-rc.1", "2.0.0"]) {
     const layout = await fixture(context, version);
     const result = run(layout);
     assert.equal(result.status, 1);
@@ -149,7 +133,7 @@ test("installer refuses a broken managed install instead of patching a different
 });
 
 test("installer finds a direct package bin and falls back from a shim to npm's global root", async (context) => {
-  const layout = await fixture(context, "1.0.1");
+  const layout = await fixture(context, unpatchedVersion);
   await rm(join(layout.bin, "pi"));
   await mkdir(join(layout.packageRoot, "dist"));
   await writeFile(join(layout.packageRoot, "dist", "cli.js"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -160,14 +144,14 @@ test("installer finds a direct package bin and falls back from a shim to npm's g
   await rm(join(layout.agent, "install", "current-version"));
   await writeFile(
     join(layout.bin, "npm"),
-    `#!/bin/sh\nprintf '%s\\n' '${join(layout.agent, "install", "releases", "1.0.1", "node_modules")}'\n`,
+    `#!/bin/sh\nprintf '%s\\n' '${join(layout.agent, "install", "releases", unpatchedVersion, "node_modules")}'\n`,
     { mode: 0o755 },
   );
   assert.match(run(layout).stderr, /No complete \/skills patch exists/u);
 });
 
 test("installer finds a Homebrew wrapper's nested Pi package", async (context) => {
-  const layout = await fixture(context, "1.0.1");
+  const layout = await fixture(context, unpatchedVersion);
   const formula = join(layout.directory, "formula");
   const bin = join(formula, "bin");
   await mkdir(bin, { recursive: true });

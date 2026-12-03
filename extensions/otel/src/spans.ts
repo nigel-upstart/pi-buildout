@@ -1,13 +1,16 @@
 /**
  * Modified from upstream pi-otel 0.3.0: content attributes are clamped with the
  * configured `maxAttributeBytes`; metrics carry session identity and positive
- * provider-reported cost.
+ * provider-reported cost. The upstream `legacy` span-naming mode is removed:
+ * spans always carry the GenAI names, `gen_ai.operation.name`, and the spec
+ * SpanKind.
  *
  * Span lifecycle tracker.
  *
- * Owns one `pi.interaction` root span per user prompt. Children:
- *   - `pi.llm_request` per provider request
- *   - `pi.tool.<name>` per tool invocation (parallel-safe via Map<toolCallId, …>)
+ * Owns one `invoke_agent pi` root span per user prompt, with one `pi.turn` per
+ * turn. Children of the turn:
+ *   - `chat {model}` per provider request
+ *   - `execute_tool {tool}` per tool invocation (parallel-safe via Map<toolCallId, …>)
  *
  * Active provider span is single-slot — pi serializes provider requests
  * per session, but parallel tool calls overlap, so tools key on toolCallId.
@@ -69,11 +72,7 @@ import {
   OP_CHAT,
   OP_EXECUTE_TOOL,
   OP_INVOKE_AGENT,
-  SPAN_INTERACTION,
-  SPAN_LLM_REQUEST,
   SPAN_TURN,
-  type SpanNaming,
-  spanToolName,
 } from "./attrs.js";
 import { emitLifecycleLog, TRACKER_LOG_EVENT } from "./otel/logs.js";
 import {
@@ -94,8 +93,6 @@ export interface SpanTrackerOpts {
   maxAttributeBytes?: number;
   sessionId: () => string | undefined;
   cwd: string;
-  /** Defaults to "legacy" — existing dashboards key off the `pi.*` names. */
-  spanNaming?: SpanNaming;
 }
 
 interface ToolSlot {
@@ -219,25 +216,14 @@ export class SpanTracker {
     );
   }
 
-  private get genai(): boolean {
-    return this.opts.spanNaming === "genai";
-  }
-
-  /**
-   * Span name + kind for one operation. In legacy mode the kind is left unset
-   * (SDK default INTERNAL) so the emitted span is byte-identical to pre-flag
-   * output.
-   */
+  /** Span options for one GenAI operation: operation name and spec SpanKind. */
   private spanOpts(
-    legacyName: string,
-    genaiName: string,
     kind: SpanKind,
     attrs: Record<string, string | number | boolean>,
     operation: string,
-  ): [string, SpanOptions] {
-    if (!this.genai) return [legacyName, { attributes: attrs }];
+  ): SpanOptions {
     attrs[ATTR_OPERATION_NAME] = operation;
-    return [genaiName, { attributes: attrs, kind }];
+    return { attributes: attrs, kind };
   }
 
   private commonAttrs(): Record<string, string | number | boolean> {
@@ -265,15 +251,10 @@ export class SpanTracker {
         attrs[ATTR_PI_USER_PROMPT] = this.clamp(prompt);
       }
     }
-    if (this.genai) attrs[ATTR_AGENT_NAME] = GEN_AI_AGENT_NAME_PI;
+    attrs[ATTR_AGENT_NAME] = GEN_AI_AGENT_NAME_PI;
     const span = this.opts.tracer.startSpan(
-      ...this.spanOpts(
-        SPAN_INTERACTION,
-        `${OP_INVOKE_AGENT} ${GEN_AI_AGENT_NAME_PI}`,
-        SpanKind.INTERNAL,
-        attrs,
-        OP_INVOKE_AGENT,
-      ),
+      `${OP_INVOKE_AGENT} ${GEN_AI_AGENT_NAME_PI}`,
+      this.spanOpts(SpanKind.INTERNAL, attrs, OP_INVOKE_AGENT),
     );
     const ctx = trace.setSpan(otelContext.active(), span);
     this.interaction = { span, ctx };
@@ -369,21 +350,15 @@ export class SpanTracker {
     const parentCtx =
       this.turn?.ctx ?? this.interaction?.ctx ?? otelContext.active();
     const attrs = this.commonAttrs();
-    attrs[ATTR_OPERATION_NAME] = OP_CHAT;
     if (model) attrs[ATTR_REQUEST_MODEL] = model;
     if (opts.synthesized) attrs[ATTR_PI_LLM_SYNTHESIZED] = true;
-    const normalizedProvider = this.genai
-      ? normalizeProviderName(provider)
-      : undefined;
+    const normalizedProvider = normalizeProviderName(provider);
     if (normalizedProvider) attrs[ATTR_PROVIDER_NAME] = normalizedProvider;
-    const [name, spanOpts] = this.spanOpts(
-      SPAN_LLM_REQUEST,
+    const span = this.opts.tracer.startSpan(
       model ? `${OP_CHAT} ${model}` : OP_CHAT,
-      SpanKind.CLIENT,
-      attrs,
-      OP_CHAT,
+      this.spanOpts(SpanKind.CLIENT, attrs, OP_CHAT),
+      parentCtx,
     );
-    const span = this.opts.tracer.startSpan(name, spanOpts, parentCtx);
     const ctx = trace.setSpan(parentCtx, span);
     this.llm = {
       span,
@@ -487,15 +462,13 @@ export class SpanTracker {
     if (!this.llm) return;
     if (typeof message?.model === "string")
       this.llm.responseModel = message.model;
-    if (this.genai) {
-      // Response confirmation/fallback: a valid response provider corrects or
-      // fills the request-start value on the same open span. A missing or
-      // invalid response provider leaves the request-start value (if any)
-      // intact — no cached global state, no fabricated "unknown" sentinel.
-      const responseProvider = normalizeProviderName(message?.provider);
-      if (responseProvider) {
-        this.llm.span.setAttribute(ATTR_PROVIDER_NAME, responseProvider);
-      }
+    // Response confirmation/fallback: a valid response provider corrects or
+    // fills the request-start value on the same open span. A missing or
+    // invalid response provider leaves the request-start value (if any)
+    // intact — no cached global state, no fabricated "unknown" sentinel.
+    const responseProvider = normalizeProviderName(message?.provider);
+    if (responseProvider) {
+      this.llm.span.setAttribute(ATTR_PROVIDER_NAME, responseProvider);
     }
     const allowTool = this.opts.captureContent === "full";
     const toolCalls = extractToolCalls(message?.content, allowTool);
@@ -682,7 +655,7 @@ export class SpanTracker {
   }
 
   startTool(toolCallId: string, toolName: string, input: unknown): void {
-    // Tool spans are siblings of pi.llm_request under pi.turn (SPEC §5).
+    // Tool spans are siblings of the chat span under pi.turn (SPEC §5).
     // Parenting under the LLM span would imply the tool ran *during* the model
     // call; tools actually execute after it.
     const parentCtx =
@@ -697,14 +670,11 @@ export class SpanTracker {
       attrs[ATTR_PI_TOOL_INPUT] = clamped;
       attrs[ATTR_TOOL_CALL_ARGUMENTS] = clamped;
     }
-    const [name, spanOpts] = this.spanOpts(
-      spanToolName(toolName),
+    const span = this.opts.tracer.startSpan(
       `${OP_EXECUTE_TOOL} ${toolName}`,
-      SpanKind.INTERNAL,
-      attrs,
-      OP_EXECUTE_TOOL,
+      this.spanOpts(SpanKind.INTERNAL, attrs, OP_EXECUTE_TOOL),
+      parentCtx,
     );
-    const span = this.opts.tracer.startSpan(name, spanOpts, parentCtx);
     const ctx = trace.setSpan(parentCtx, span);
     this.tools.set(toolCallId, { span, ctx, name: toolName });
     this.toolCount += 1;

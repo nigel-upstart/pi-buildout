@@ -1,6 +1,6 @@
 {
   "name": "@upstart/pi-effort",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "type": "module",
   "description": "Pi thinking-effort extension",
   "license": "SEE LICENSE IN dist/LICENSE",
@@ -23,7 +23,7 @@
     "prepublishOnly": "node ../../scripts/check-release-registry.mjs"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-coding-agent": ">=1.6.0 <2.0.0",
     "@earendil-works/pi-tui": "*"
   }
 }

@@ -48,7 +48,6 @@ test("all three signals are constructed and exported by the migrated SDK", async
     serviceName: "pi-otel-signals-test",
     captureContent: "metadata_only",
     maxAttributeBytes: 60 * 1024,
-    spanNaming: "genai",
     sampleRatio: 1.0,
     propagateToShell: false,
     signals: { traces: true, metrics: true, logs: true },
@@ -61,7 +60,6 @@ test("all three signals are constructed and exported by the migrated SDK", async
   const tracker = new SpanTracker({
     tracer: runtime.tracer,
     captureContent: "metadata_only",
-    spanNaming: "genai",
     cwd: "/tmp/wd",
     sessionId: () => "sess-signals",
   });
@@ -142,7 +140,6 @@ test("metrics-only and logs-only configurations export without traces", async ()
     serviceName: "pi-otel-single-signal-test",
     captureContent: "metadata_only",
     maxAttributeBytes: 60 * 1024,
-    spanNaming: "genai",
     sampleRatio: 1.0,
     propagateToShell: false,
     resourceAttributes: {},
@@ -158,7 +155,6 @@ test("metrics-only and logs-only configurations export without traces", async ()
   const tracker = new SpanTracker({
     tracer: metricsRuntime.tracer,
     captureContent: "metadata_only",
-    spanNaming: "genai",
     cwd: "/tmp/wd",
     sessionId: () => "sess-metrics-only",
   });

@@ -37,7 +37,12 @@ const ShortString = Type.String({ minLength: 1, maxLength: 300 });
 export const ActionPlanSchema = Type.Object(
   {
     objective: NonEmptyString,
-    targets: Type.Array(ShortString, { minItems: 1, maxItems: 100 }),
+    targets: Type.Array(ShortString, {
+      minItems: 1,
+      maxItems: 100,
+      description:
+        "Every resource the plan touches. Each steps[].target must exactly equal one of these strings; add a missing target here rather than broadening an existing one.",
+    }),
     assumptions: Type.Array(NonEmptyString, { maxItems: 100 }),
     preconditions: Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 }),
     steps: Type.Array(
@@ -45,7 +50,11 @@ export const ActionPlanSchema = Type.Object(
         {
           id: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" }),
           action: NonEmptyString,
-          target: ShortString,
+          target: Type.String({
+            minLength: 1,
+            maxLength: 300,
+            description: "Must be copied verbatim from a top-level targets entry; the match is exact.",
+          }),
           expectedEffect: NonEmptyString,
           potentiallyIrreversible: Type.Boolean(),
         },

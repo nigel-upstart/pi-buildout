@@ -11,6 +11,7 @@ export const REGISTRY = "https://code-artifacts-prod-801997600626.d.codeartifact
 const packages = new Map([
   ["router-otel", "pi-router-otel"],
   ["clear", "pi-clear"],
+  ["codex-fast", "pi-codex-fast"],
   ["effort", "pi-effort"],
   ["markdown-backlinks", "pi-markdown-backlinks"],
   ["subagents", "pi-subagents"],

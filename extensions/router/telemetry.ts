@@ -2,6 +2,16 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ClassifierAttempt, ClassifierAttemptObservation } from "./classifier.ts";
 import type { Archetype } from "./core/archetype.ts";
+import {
+  isClassifierFailureCategory,
+  isHttpStatusClass,
+  MAX_CLASSIFIER_CANDIDATE_OUTCOMES,
+} from "./core/classifier-failure.ts";
+import type {
+  ClassifierCandidateOutcome,
+  ClassifierFailureCategory,
+  HttpStatusClass,
+} from "./core/classifier-failure.ts";
 import { calculateEndpointEffectiveCost, classifyCacheWriteRate } from "./core/endpoint-cost.ts";
 import type { CacheWriteClassification } from "./core/endpoint-cost.ts";
 import type { TaskFeatures } from "./core/features.ts";
@@ -50,6 +60,13 @@ type ClassifierInvocationOutcome = "success" | "timeout" | "error";
 type ClassifierInvocationResolution = "classified" | "failed_closed" | "retained_continuity" | "new_task" | "none";
 type ClassifierAttemptOutcome = "valid" | "invalid" | "error" | "cancelled" | "incomplete";
 
+/** Closed-set failure fields shared by attempt telemetry; never carries provider text. */
+type ClassifierFailureDiagnostics = {
+  errorCategory?: ClassifierFailureCategory;
+  httpStatusClass?: HttpStatusClass;
+  candidates?: ClassifierCandidateOutcome[];
+};
+
 type ClassifierInvocationAttempt = {
   stage: "primary" | "secondary";
   try: number;
@@ -57,7 +74,7 @@ type ClassifierInvocationAttempt = {
   provider?: string;
   modelId?: string;
   latencyMs?: number;
-};
+} & ClassifierFailureDiagnostics;
 
 type ClassifierInvocationStage = {
   stage: "primary" | "secondary";
@@ -108,7 +125,7 @@ type TrackedClassifierAttempt = {
   provider?: string;
   modelId?: string;
   latencyMs?: number;
-};
+} & ClassifierFailureDiagnostics;
 
 function telemetryIdentifier(value: string | undefined): string | undefined {
   if (!value || value.length > 200 || !/^[a-zA-Z0-9._:/-]+$/.test(value)) return undefined;
@@ -117,6 +134,57 @@ function telemetryIdentifier(value: string | undefined): string | undefined {
 
 function finiteNonnegative(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Re-validates failure diagnostics at the persistence boundary. Categories and status classes must
+ * belong to their closed sets, endpoint identifiers must be identifier-shaped, and the candidate
+ * list is capped, so a caller cannot route free-form text into telemetry through these fields.
+ */
+function sanitizeFailureDiagnostics(input: ClassifierFailureDiagnostics): ClassifierFailureDiagnostics {
+  const candidates = input.candidates
+    ?.slice(0, MAX_CLASSIFIER_CANDIDATE_OUTCOMES)
+    .flatMap<ClassifierCandidateOutcome>((candidate) => {
+      const provider = telemetryIdentifier(candidate.provider);
+      const modelId = telemetryIdentifier(candidate.modelId);
+      if (!provider || !modelId) return [];
+      const outcome = candidate.outcome === "success" ? "success" : "failure";
+      const latencyMs = finiteNonnegative(candidate.latencyMs);
+      return [
+        {
+          provider,
+          modelId,
+          outcome,
+          ...(outcome === "failure"
+            ? { category: isClassifierFailureCategory(candidate.category) ? candidate.category : "unknown" }
+            : {}),
+          ...(outcome === "failure" && isHttpStatusClass(candidate.httpStatusClass)
+            ? { httpStatusClass: candidate.httpStatusClass }
+            : {}),
+          ...(latencyMs === undefined ? {} : { latencyMs: Math.round(latencyMs) }),
+        },
+      ];
+    });
+  return {
+    ...(input.errorCategory === undefined
+      ? {}
+      : { errorCategory: isClassifierFailureCategory(input.errorCategory) ? input.errorCategory : "unknown" }),
+    ...(isHttpStatusClass(input.httpStatusClass) ? { httpStatusClass: input.httpStatusClass } : {}),
+    ...(candidates ? { candidates } : {}),
+  };
+}
+
+/** Compact `provider/model:outcome[:status]` list for an OTel attribute, built only from validated parts. */
+function candidateSummary(candidates: readonly ClassifierCandidateOutcome[]): string {
+  return candidates
+    .map((candidate) =>
+      [
+        `${candidate.provider}/${candidate.modelId}`,
+        candidate.outcome === "success" ? "success" : (candidate.category ?? "unknown"),
+        ...(candidate.httpStatusClass ? [candidate.httpStatusClass] : []),
+      ].join(":"),
+    )
+    .join(",");
 }
 
 function classifierInvocationSummary(
@@ -140,6 +208,7 @@ function classifierInvocationSummary(
       ...(provider ? { provider } : {}),
       ...(modelId ? { modelId } : {}),
       ...(latencyMs === undefined ? {} : { latencyMs }),
+      ...sanitizeFailureDiagnostics(attempt),
     };
   });
   const stages = (["primary", "secondary"] as const)
@@ -231,6 +300,7 @@ export async function runClassifierInvocation<T>(input: {
         ...(provider ? { provider } : {}),
         ...(modelId ? { modelId } : {}),
         ...(latencyMs === undefined ? {} : { latencyMs }),
+        ...sanitizeFailureDiagnostics(observation),
       });
     }
   };
@@ -306,15 +376,29 @@ export function completeClassifierInvocation(
   };
 }
 
-export type SanitizedClassifierAttempt = Omit<ClassifierAttempt, "provider" | "modelId"> & {
+export type SanitizedClassifierAttempt = Omit<
+  ClassifierAttempt,
+  "provider" | "modelId" | "errorCategory" | "httpStatusClass" | "candidates"
+> & {
   provider?: string;
   modelId?: string;
   errorCount: number;
-};
+} & ClassifierFailureDiagnostics;
 
-/** Removes free-form errors while retaining the legacy empty `errors` array and adding a count. */
+/**
+ * Removes free-form errors while retaining the legacy empty `errors` array and adding a count.
+ * The bounded error category, status class, and per-endpoint outcomes explain the failure instead.
+ */
 export function sanitizeClassifierAttempt(attempt: ClassifierAttempt): SanitizedClassifierAttempt {
-  const { errors, provider: rawProvider, modelId: rawModelId, ...safe } = attempt;
+  const {
+    errors,
+    provider: rawProvider,
+    modelId: rawModelId,
+    errorCategory,
+    httpStatusClass,
+    candidates,
+    ...safe
+  } = attempt;
   const provider = telemetryIdentifier(rawProvider);
   const modelId = telemetryIdentifier(rawModelId);
   return {
@@ -323,6 +407,11 @@ export function sanitizeClassifierAttempt(attempt: ClassifierAttempt): Sanitized
     ...(modelId ? { modelId } : {}),
     errors: [],
     errorCount: errors.length,
+    ...sanitizeFailureDiagnostics({
+      ...(errorCategory === undefined ? {} : { errorCategory }),
+      ...(httpStatusClass === undefined ? {} : { httpStatusClass }),
+      ...(candidates === undefined ? {} : { candidates }),
+    }),
   };
 }
 
@@ -413,6 +502,11 @@ export function annotateClassifierSpan(
         ...(attempt.provider ? { provider: attempt.provider } : {}),
         ...(attempt.modelId ? { modelId: attempt.modelId } : {}),
         ...(attempt.latencyMs === undefined ? {} : { latency_ms: attempt.latencyMs }),
+        ...(attempt.errorCategory ? { error_category: attempt.errorCategory } : {}),
+        ...(attempt.httpStatusClass ? { http_status_class: attempt.httpStatusClass } : {}),
+        ...(attempt.candidates
+          ? { candidate_count: attempt.candidates.length, candidates: candidateSummary(attempt.candidates) }
+          : {}),
       }),
     );
   }

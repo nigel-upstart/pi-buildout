@@ -27,7 +27,8 @@ export type ModelLike = {
     cacheRead?: number;
     cacheWrite?: number;
   };
-  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+  // Pi 1.6.0's ThinkingLevelMap types an omitted level as an explicit `undefined`.
+  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null | undefined>>;
 };
 
 /** Keep both the beginning and the newest context when a utility prompt needs a hard bound. */

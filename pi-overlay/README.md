@@ -1,7 +1,8 @@
 # Pi `/skills` TypeScript overlay
 
 The authored form of the `/skills` runtime patch. Reviewed TypeScript here is the source of truth; the artifacts under
-`patches/pi-<version>/` are generated from it.
+`patches/pi-<version>/` are generated from it. Pi 1.6.0 is the minimum supported version; the overlay targets the exact
+Pi 1.6.0 and 1.7.0 releases.
 
 ## Layout
 
@@ -39,17 +40,19 @@ New logic goes in `skill-management*.ts`. Upstream files get imports and a call 
 
 Measured against each clean package, edits to pre-existing upstream files:
 
-| Pre-existing upstream file                   | All eight supported versions |
-| -------------------------------------------- | ---------------------------- |
-| `dist/core/resource-loader.js`               | 16                           |
-| `dist/core/slash-commands.js`                | 1                            |
-| `dist/main.js`                               | 5                            |
-| `dist/modes/interactive/interactive-mode.js` | 26                           |
-| **Total**                                    | **48**                       |
+| Pre-existing upstream file                   | 1.6.0  | 1.7.0  |
+| -------------------------------------------- | ------ | ------ |
+| `dist/core/project-trust.js`                 | 0      | 2      |
+| `dist/core/resource-loader.js`               | 16     | 22     |
+| `dist/core/slash-commands.js`                | 1      | 1      |
+| `dist/main.js`                               | 5      | 22     |
+| `dist/modes/interactive/interactive-mode.js` | 26     | 31     |
+| **Total**                                    | **48** | **78** |
 
-The supported seams make the same calls and compile the shared `skill-management-core.ts` and `skill-management.ts` to
-byte-identical `dist/core/skill-management*.js`. Pi 1.6.0 rebases the integration context around the changed
-model-resolver import in `main.ts`; the shared fork overlay and CLI/RPC wrappers are unchanged.
+Pi 1.6.0 builds the shared `skill-management*.ts` modules as-is. Pi 1.7.0 applies a version-local diff to the copied
+modules for startup trust discovery and invalid-path diagnostics without changing the 1.6.0 artifacts. Its runtime also
+copies the CLI skill array for each session so mutations do not escape that session, and reuses the existing interactive
+`resolvePath` import. The CLI/RPC wrappers are unchanged.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -88,23 +91,16 @@ before its checkout-relative entries activate. Session inputs expand immediately
 rather than retained as portable spellings. Unset variables remain literal and are named in unresolved-path diagnostics.
 Catalog names and project-trust policy are unchanged.
 
-All seven retained versions carry `pre-expansion-patched.sha256` and `pre-expansion-upgrade.patch`, generated from this
-fork's previously shipped package trees. Upstream's state hashes cannot substitute for these because the fork retains
-its own trust-scoped CLI behavior. The builder verifies reverse migration to the exact old checksums; the catalog tests
-exercise recognized-state installation, idempotency, and unknown/mixed-state rejection.
+The Pi 1.6.0 and 1.7.0 patches include portable path behavior and have no `pre-expansion` migrations. The retired
+patchsets and their upgrade manifests remain in Git history.
 
 ## Source acquisition
 
 Per version, `versions/<version>/upstream.json` pins the inputs. Two properties make this reproducible:
 
-- **The exact upstream commit is published.** Each pinned revision matches `ATTRIBUTION.md` exactly. For 1.0.3 and
-  1.0.4, it is the npm registry's `gitHead` (`1.0.3` → `d78dc83d633229d12f8b79631384c4c2717c399f`, `1.0.4` →
-  `7c10bd4337495ee613f2224843ecdf349b80d1df`). The registry publishes no `gitHead` for 1.1.0, 1.3.0, 1.5.0, or 1.5.2, so
-  their revisions are the commits the release tags point to (`1.1.0` → `abe508e1b89912adde45528136c3221eb69acdd7`,
-  `1.3.0` → `71023aec1546d6d677a65669c5665c0927ce0dd0`), Pi 1.4.0 pins release revision
-  `4a080252f06caf63a525d7873c5d94d3c23887e0`, and Pi 1.5.0 pins release revision
-  `f9a26365568127461c47a07a37dcb42c140a3ac5`. Pi 1.5.2 pins release revision `b4afdddf44e059c67ccf5097e5317d913521b470`;
-  Pi 1.6.0 pins release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`.
+- **The exact upstream commit is published.** Each pinned revision matches [`ATTRIBUTION.md`](../ATTRIBUTION.md). Pi
+  1.6.0 pins release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`; Pi 1.7.0 pins
+  `fb0fe823539f6d04850f6e34748c01f01f212e1f`.
 - **Upstream ships a deterministic source archive.** Each GitHub release carries `pi-<version>-source.tar.gz` (built by
   upstream's `scripts/create-source-archive.sh`) alongside a `SHA256SUMS`. GitHub's _auto-generated_ tag tarballs are
   not byte-stable and are deliberately not used.
@@ -115,7 +111,7 @@ no upstream source.
 
 ## Reproducibility
 
-For all eight supported versions, the clean build reproduces all four pre-existing runtime files tracked by each patch
+For every supported version, the clean build reproduces the pre-existing runtime files tracked by its patch
 byte-for-byte before the overlay is applied. No normalization is applied. If that ever stops holding, generation fails
 rather than emitting a patch carrying toolchain noise.
 
@@ -123,20 +119,15 @@ The pipeline never rebuilds `dist/bundle/` or its content-hashed chunks. It repl
 with the small wrappers in `replacements/`; baseline hashes come from the npm tarball. The published
 `dist/bundle/cli.js` loader keeps Node's compile cache and `require()` dispatch. It is declared with
 `"source": "unchanged"`: both checksum manifests pin it, so a loader that bypasses the replaced runtime is rejected. The
-Pi 1.1.0, 1.3.0, 1.4.0, 1.5.0, 1.5.2, and 1.6.0 RPC wrappers preserve upstream's process markers and HTTP-dispatcher
-setup; 1.3.0, 1.4.0, 1.5.0, 1.5.2, and 1.6.0 reuse the 1.1.0 wrappers byte-for-byte because upstream's entrypoint
-sources and loader are unchanged.
+RPC wrapper preserves upstream's process markers and HTTP-dispatcher setup. Each supported version carries its own
+copies of the identical CLI/RPC wrappers.
 
-`workspaceBuildOrder` follows upstream's root build script. Pi 1.0.3 builds `packages/codemode`, `packages/mcp`, and
-`packages/durable` before the agent package. Pi 1.0.4 and 1.1.0 also build `packages/env` before `packages/agent`. Pi
-1.3.0 keeps that order but no longer builds `packages/protocol`, `packages/client`, or `packages/server`, which its
-source archive no longer contains. Pi 1.4.0 puts `packages/telemetry` first, ahead of `packages/chord` and
-`packages/tui`, and otherwise retains the 1.3.0 order. Pi 1.5.0 adds `packages/schema` and builds `packages/telemetry`
-and `packages/schema` before `packages/chord`. Pi 1.5.2 and 1.6.0 retain the 1.5.0 build order.
+`workspaceBuildOrder` follows upstream's root build script. Pi 1.6.0 and 1.7.0 use the same order, starting with
+`packages/telemetry` and `packages/schema` before `packages/chord`.
 
 `npm run patches:build` and `npm run patches:check` pass `--all`, so every version under `versions/` is regenerated and
 checked, not only the one the development dependencies pin. Use `node scripts/build-pi-patch.mjs --version <version>`
 for a single version.
 
-All eight supported versions build with the released `typescript` `7.0.2` (`tsc`). If a pinned compiler is withdrawn or
-its emit changes, reproducibility breaks; the scheduled drift job is the detector.
+All supported versions build with the released `typescript` `7.0.2` (`tsc`). If a pinned compiler is withdrawn or its
+emit changes, reproducibility breaks; the scheduled drift job is the detector.

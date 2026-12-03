@@ -1,13 +1,15 @@
 /**
  * Modified from upstream pi-otel 0.3.0: passes owned configuration to the span
- * tracker, uses the scoped SDK tracer, and exposes export-delivery health.
+ * tracker, uses the scoped SDK tracer, and exposes export-delivery health. It no
+ * longer passes a span-naming mode: GenAI span names are unconditional.
  *
  * pi-otel — OpenTelemetry traces for pi-coding-agent.
  *
  * Wires pi lifecycle events into an OTel span tree:
- *   pi.interaction (per user prompt)
- *   ├─ pi.llm_request
- *   └─ pi.tool.<name>
+ *   invoke_agent pi (per user prompt)
+ *   └─ pi.turn
+ *      ├─ chat {model}
+ *      └─ execute_tool {tool}
  *
  * See `_plans/SPEC.md` for the full design.
  *
@@ -132,7 +134,6 @@ export default function (pi: ExtensionAPI): void {
       tracer: runtime.tracer,
       captureContent: cfg.captureContent,
       maxAttributeBytes: cfg.maxAttributeBytes,
-      spanNaming: cfg.spanNaming,
       cwd: cfg.cwd,
       sessionId: () => sessionIdRef,
     });
@@ -197,7 +198,8 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (event, _ctx) => {
-    tracker?.startInteraction(event?.prompt);
+    // Pi 1.6.0 also starts runs from idle custom messages, which carry no user prompt.
+    tracker?.startInteraction(event?.messageType === "user" ? event.prompt : undefined);
     const tid = tracker?.activeTraceId();
     if (tid) pi.events.emit("pi-otel:trace-active", { traceId: tid });
   });

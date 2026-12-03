@@ -201,11 +201,11 @@ describe("cache-write classification", () => {
     assert.equal(cloudflare.cost.cacheWrite / cloudflare.cost.input, 1.25);
   });
 
-  it("pins the 1.3.0 registry boundary and its Opus 5 observation", async () => {
+  it("pins the 1.6.0 registry boundary and its Opus 5 observation", async () => {
     const packageJson = JSON.parse(
       await readFile(new URL("../../../node_modules/@earendil-works/pi-ai/package.json", import.meta.url), "utf8"),
     );
-    assert.equal(packageJson.version, "1.3.0");
+    assert.equal(packageJson.version, "1.6.0");
     assert.ok(getModel("anthropic", "claude-opus-5"));
   });
 });
@@ -246,8 +246,10 @@ describe("reference-mix effective cost", () => {
   };
   const BEDROCK_PREFERENCE_WEIGHT = 1.00001;
   // The two Anthropic rows are keyed by logical model; these are the Bedrock registry entries they record.
+  // The analysis recorded Haiku 4.5 at 1/5. Pi 1.6.0 keeps that rate only on the global profile and prices the
+  // regional `anthropic.` and `us.` profiles at 1.1/5.5; the regional test below pins that move explicitly.
   const BEDROCK_REGISTRY_ID = {
-    "claude-haiku-4-5": "anthropic.claude-haiku-4-5-20251001-v1:0",
+    "claude-haiku-4-5": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     "claude-opus-5": "global.anthropic.claude-opus-5",
   };
 
@@ -306,6 +308,35 @@ describe("reference-mix effective cost", () => {
       breakEvenTokenMultiplier(haiku, glm5, 0.7) < 1,
       "GLM-5 must be shown as more expensive than Haiku once cache reuse is high",
     );
+  });
+
+  it("pins Pi 1.6.0's regional Haiku 4.5 premium and keeps the recorded conclusions on that profile", () => {
+    // The router routes whichever Bedrock profile the operator scopes, so the regional premium must be
+    // visible here rather than absorbed. The qualitative findings survive it: MiniMax's break-even still
+    // falls as reuse rises (3.8x to 2.7x) and GLM-5 still crosses below 1.0 at high reuse.
+    const regionalIds = ["anthropic.claude-haiku-4-5-20251001-v1:0", "us.anthropic.claude-haiku-4-5-20251001-v1:0"];
+    for (const id of regionalIds) {
+      const { input, output, cacheRead, cacheWrite } = requiredModel("amazon-bedrock", id).cost;
+      assert.deepEqual(
+        { input, output, cacheRead, cacheWrite },
+        { input: 1.1, output: 5.5, cacheRead: 0.11, cacheWrite: 1.375 },
+        id,
+      );
+    }
+    const regional = {
+      rates: {
+        provider: "amazon-bedrock",
+        costPerMillion: { input: 1.1, output: 5.5, cacheRead: 0.11, cacheWrite: 1.375 },
+      },
+      weight: BEDROCK_PREFERENCE_WEIGHT,
+    };
+    const minimax = { rates: rates("minimax.minimax-m2.5"), weight: BEDROCK_PREFERENCE_WEIGHT };
+    const glm5 = { rates: rates("zai.glm-5"), weight: BEDROCK_PREFERENCE_WEIGHT };
+    assert.ok(Math.abs(referenceMixEndpointCost(regional.rates) * BEDROCK_PREFERENCE_WEIGHT - 1.633) < 0.0006);
+    assert.ok(Math.abs(breakEvenTokenMultiplier(regional, minimax, 0.124) - 3.8) < 0.05);
+    assert.ok(Math.abs(breakEvenTokenMultiplier(regional, minimax, 0.7) - 2.7) < 0.05);
+    assert.ok(breakEvenTokenMultiplier(regional, glm5, 0.124) > 1);
+    assert.ok(breakEvenTokenMultiplier(regional, glm5, 0.7) < 1);
   });
 
   it("does not disturb the fixed blend or the endpoint comparator", () => {

@@ -71,7 +71,10 @@ for (const version of patchVersions()) {
 
   test(`pi ${version}: interactive mode delegates /skills to the shared module`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    assert.match(added, /import \{ handleSkillsInteractive \} from "\.\.\/\.\.\/core\/skill-management\.js"/u);
+    assert.match(
+      added,
+      /import \{ handleSkillsInteractive(?:, hasRepositoryRelativeSkills)? \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
+    );
     assert.match(added, /async handleSkillsCommand\(text\)/u);
     assert.match(added, /await handleSkillsInteractive\(text, \{/u);
     // Defining the handler is not enough: pi dispatches slash commands through an explicit `if (text === ...)`
@@ -84,15 +87,26 @@ for (const version of patchVersions()) {
 
   test(`pi ${version}: interactive mode forwards the session skill list so session scope can mutate it`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    assert.match(added, /additionalSkillPaths: this\.session\.resourceLoader\.additionalSkillPaths/u);
+    if (version === "1.7.0") {
+      assert.match(added, /const session = this\.session;/u);
+      assert.match(added, /additionalSkillPaths: session\.resourceLoader\.additionalSkillPaths/u);
+    } else {
+      assert.match(added, /additionalSkillPaths: this\.session\.resourceLoader\.additionalSkillPaths/u);
+    }
     assert.match(added, /reload: \(\) => this\.handleReloadCommand\(\)/u);
   });
 
   test(`pi ${version}: the one-shot CLI delegates pi skills to the shared module`, () => {
     const added = addedLinesFor(patchText, "dist/main.js");
-    assert.match(added, /import \{ handleSkillsCli \} from "\.\/core\/skill-management\.js"/u);
+    assert.match(
+      added,
+      /import \{ handleSkillsCli(?:, hasRepositoryRelativeSkills)? \} from "\.\/core\/skill-management\.js"/u,
+    );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
+    if (version === "1.7.0") {
+      assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\)/u, "each session owns its skill list");
+    }
   });
 
   test(`pi ${version}: the resource loader asks the shared module for active skills and keeps no skill API of its own`, () => {
