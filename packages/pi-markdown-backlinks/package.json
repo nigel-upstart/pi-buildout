@@ -1,6 +1,6 @@
 {
   "name": "@upstart/pi-markdown-backlinks",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "type": "module",
   "description": "Pi Markdown backlinks extension",
   "license": "SEE LICENSE IN dist/LICENSE",
@@ -23,6 +23,6 @@
     "prepublishOnly": "node ../../scripts/check-release-registry.mjs"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": ">=1.6.0 <2.0.0"
   }
 }

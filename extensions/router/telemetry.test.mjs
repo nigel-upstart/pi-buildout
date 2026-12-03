@@ -6,7 +6,10 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { classifyTaskSecondary } from "./classifier.ts";
+import { ClassifierEndpointError } from "./core/classifier-failure.ts";
 import { conservativeFeatures, validateTaskFeatures } from "./core/features.ts";
+import { transportFromCandidates } from "./pi-classifier.ts";
 import { providerWeightFor } from "./core/provider-weights.ts";
 import {
   aggregateAttemptTokenCounts,
@@ -569,6 +572,130 @@ describe("classifier invocation telemetry", () => {
     assert.equal("evidenceCount" in sanitizedFeatures, false);
     assert.equal(validateTaskFeatures(sanitizedFeatures).success, true, "legacy classifierOutput remains TaskFeatures");
     assert.doesNotMatch(JSON.stringify({ attempt, sanitizedFeatures }), /private prompt|credential=secret|prompt text/);
+  });
+
+  it("records bounded per-endpoint failure categories without any provider error text", async () => {
+    const sentinel = "SENTINEL-7f3a credential=sk-live-secret prompt: rewrite the billing module";
+    const primaryFeatures = { ...conservativeFeatures("fixture"), confidence: 0.5, risk: "high" };
+    const primary = {
+      features: primaryFeatures,
+      archetype: { archetype: "implement" },
+      escalated: true,
+      failedClosed: false,
+      attempts: [],
+      primaryVendor: "anthropic",
+      primaryFeatures,
+    };
+    const secondary = transportFromCandidates(
+      [
+        { model: { provider: "amazon-bedrock", id: "openai.gpt-5.6-terra" }, vendor: "openai" },
+        { model: { provider: "openai-codex", id: "gpt-5.6-terra" }, vendor: "openai" },
+      ],
+      async (candidate) => {
+        if (candidate.model.provider === "amazon-bedrock") {
+          throw new ClassifierEndpointError(sentinel, { category: "unsupported_api" });
+        }
+        throw new Error(`400: ${sentinel} The model is not supported when using Codex with a ChatGPT account.`);
+      },
+    );
+    const run = await runClassifierInvocation({
+      purpose: "secondary_reconciliation",
+      timeoutMs: 5_000,
+      invoke: (signal, onAttempt) =>
+        classifyTaskSecondary({
+          prompt: sentinel,
+          synopsis: { note: sentinel },
+          primary,
+          secondary,
+          signal,
+          onAttempt,
+        }),
+    });
+    assert.equal(run.status, "completed");
+    const invocationAttempts = run.summary.attempts.filter((attempt) => attempt.stage === "secondary");
+    assert.equal(invocationAttempts.length, 2);
+    for (const attempt of invocationAttempts) {
+      assert.equal(attempt.outcome, "error");
+      assert.equal(attempt.errorCategory, "model_unsupported");
+      assert.equal(attempt.httpStatusClass, "4xx");
+      assert.deepEqual(
+        attempt.candidates.map(({ provider, modelId, category, httpStatusClass }) => ({
+          provider,
+          modelId,
+          category,
+          httpStatusClass,
+        })),
+        [
+          {
+            provider: "amazon-bedrock",
+            modelId: "openai.gpt-5.6-terra",
+            category: "unsupported_api",
+            httpStatusClass: undefined,
+          },
+          { provider: "openai-codex", modelId: "gpt-5.6-terra", category: "model_unsupported", httpStatusClass: "4xx" },
+        ],
+      );
+    }
+
+    const secondaryClassifierAttempts = run.value.attempts
+      .filter((attempt) => attempt.stage === "secondary")
+      .map(sanitizeClassifierAttempt);
+    assert.deepEqual(
+      secondaryClassifierAttempts.map((attempt) => [attempt.errorCategory, attempt.candidates.length]),
+      [
+        ["model_unsupported", 2],
+        ["model_unsupported", 2],
+      ],
+    );
+    assert.ok(run.value.attempts.some((attempt) => attempt.errors.join(" ").includes("SENTINEL")));
+
+    const attributes = [];
+    const events = [];
+    annotateClassifierSpan(
+      {
+        setAttribute: (name, value) => attributes.push([name, value]),
+        addEvent: (name, values) => events.push([name, values]),
+      },
+      run.summary,
+    );
+    const attemptEvent = events.find(([name, values]) => name === "router.classifier.attempt" && values.try === 1);
+    assert.equal(attemptEvent?.[1].error_category, "model_unsupported");
+    assert.equal(attemptEvent?.[1].http_status_class, "4xx");
+    assert.equal(attemptEvent?.[1].candidate_count, 2);
+    assert.equal(
+      attemptEvent?.[1].candidates,
+      "amazon-bedrock/openai.gpt-5.6-terra:unsupported_api,openai-codex/gpt-5.6-terra:model_unsupported:4xx",
+    );
+
+    const persisted = JSON.stringify({ summary: run.summary, secondaryClassifierAttempts, attributes, events });
+    assert.doesNotMatch(persisted, /SENTINEL|sk-live|credential|billing|ChatGPT account/);
+  });
+
+  it("drops unknown categories, malformed identifiers, and excess candidates at the boundary", () => {
+    const attempt = sanitizeClassifierAttempt({
+      stage: "secondary",
+      try: 1,
+      valid: false,
+      errors: ["raw"],
+      errorCategory: "credential=secret",
+      httpStatusClass: "429 Too Many Requests",
+      candidates: [
+        { provider: "bad provider\nsecret", modelId: "m", outcome: "failure", category: "auth" },
+        { provider: "p", modelId: "m", outcome: "failure", category: "free text", httpStatusClass: "nope" },
+        ...Array.from({ length: 20 }, (_, index) => ({
+          provider: "p",
+          modelId: `m${String(index)}`,
+          outcome: "failure",
+          category: "server_error",
+          httpStatusClass: "5xx",
+        })),
+      ],
+    });
+    assert.equal(attempt.errorCategory, "unknown");
+    assert.equal(attempt.httpStatusClass, undefined);
+    assert.ok(attempt.candidates.length <= 8);
+    assert.deepEqual(attempt.candidates[0], { provider: "p", modelId: "m", outcome: "failure", category: "unknown" });
+    assert.doesNotMatch(JSON.stringify(attempt), /secret|free text|nope|Too Many/);
   });
 
   it("enriches an optional span with bounded attributes and events only", () => {

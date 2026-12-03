@@ -60,6 +60,32 @@ describe("vendored OTel extension installation", () => {
     assert.equal(await exists(join(agentDirectory, "extensions", "otel")), false);
   });
 
+  it("rejects the removed --with-otel flag and no longer warns about the published package", async () => {
+    const agentDirectory = await mkdtemp(join(tmpdir(), "pi-otel-flag-"));
+    temporaryDirectories.push(agentDirectory);
+    const options = {
+      cwd: root,
+      env: {
+        ...process.env,
+        PI_AGENT_DIR: agentDirectory,
+        PI_PACKAGE_DIR: join(root, "node_modules", "@earendil-works", "pi-coding-agent"),
+      },
+    };
+    const script = join(root, "scripts", "install-extensions.sh");
+
+    await assert.rejects(execute(script, ["--skip-skill-loading-patch", "--with-otel"], options), (error) => {
+      assert.equal(error.code, 2);
+      assert.match(error.stderr, /Unknown option: --with-otel/);
+      return true;
+    });
+    assert.equal(await exists(join(agentDirectory, "extensions")), false);
+
+    const { stdout: help } = await execute(script, ["--help"], options);
+    assert.match(help, /--without-otel/);
+    assert.doesNotMatch(help, /--with-otel\b/);
+    assert.doesNotMatch(help, /npm:pi-otel/);
+  });
+
   it("refuses to replace or remove an unrelated OTel extension", async () => {
     const agentDirectory = await mkdtemp(join(tmpdir(), "pi-otel-foreign-"));
     temporaryDirectories.push(agentDirectory);

@@ -52,7 +52,6 @@ test("a >60 KiB tool result reaches the collector intact under a raised cap", as
     serviceName: "pi-otel-export-test",
     captureContent: "full",
     maxAttributeBytes,
-    spanNaming: "genai",
     sampleRatio: 1.0,
     propagateToShell: false,
     signals: { traces: true, metrics: false, logs: false },
@@ -66,7 +65,6 @@ test("a >60 KiB tool result reaches the collector intact under a raised cap", as
     tracer: runtime.tracer,
     captureContent: "full",
     maxAttributeBytes,
-    spanNaming: "genai",
     cwd: "/tmp/wd",
     sessionId: () => "sess-export",
   });

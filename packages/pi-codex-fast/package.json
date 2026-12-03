@@ -1,0 +1,28 @@
+{
+  "name": "@upstart/pi-codex-fast",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "description": "Opt-in Pi extension for temporary OpenAI Codex priority requests",
+  "license": "SEE LICENSE IN dist/LICENSE",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./dist/extensions/codex-fast/index.ts"
+    ]
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "registry": "https://code-artifacts-prod-801997600626.d.codeartifact.us-east-1.amazonaws.com/npm/npm-prod/"
+  },
+  "scripts": {
+    "prepack": "node ../../scripts/stage-release-package.mjs codex-fast",
+    "prepublishOnly": "node ../../scripts/check-release-registry.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.6.0 <2.0.0"
+  }
+}

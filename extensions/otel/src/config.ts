@@ -1,6 +1,8 @@
 /**
  * Modified from upstream pi-otel 0.3.0: resolves `otel.maxAttributeBytes` and supplies
  * pi-buildout's default telemetry profile. Settings and environment variables still override it.
+ * The upstream `otel.spanNaming` setting and `PI_OTEL_SPAN_NAMING` variable are removed: GenAI
+ * span names are unconditional, and a leftover value is ignored.
  *
  * Resolve pi-otel configuration from `.pi/settings.json` + env vars.
  *
@@ -14,7 +16,6 @@ import { DiagLogLevel } from "@opentelemetry/api";
 import {
   DEFAULT_MAX_ATTRIBUTE_BYTES,
   type ContentCapture,
-  type SpanNaming,
 } from "./attrs.js";
 
 export interface OtelConfig {
@@ -26,7 +27,6 @@ export interface OtelConfig {
   captureContent: ContentCapture;
   /** Per-attribute UTF-8 byte cap for captured prompt/message/tool content. */
   maxAttributeBytes: number;
-  spanNaming: SpanNaming;
   sampleRatio: number;
   propagateToShell: boolean;
   signals: {
@@ -48,7 +48,6 @@ interface SettingsShape {
     serviceName: string;
     captureContent: ContentCapture | boolean;
     maxAttributeBytes: number | string;
-    spanNaming: string;
     sampleRatio: number;
     propagateToShell: boolean;
     signals: Partial<{ traces: boolean; metrics: boolean; logs: boolean }>;
@@ -127,12 +126,6 @@ function normalizeLogLevel(s: string | undefined): DiagLogLevel | undefined {
   }
 }
 
-function normalizeSpanNaming(v: unknown): SpanNaming {
-  return typeof v === "string" && v.trim().toLowerCase() === "genai"
-    ? "genai"
-    : "legacy";
-}
-
 function normalizeCapture(v: unknown): ContentCapture {
   if (v === true || v === "full") return "full";
   if (v === "no_tool_content") return "no_tool_content";
@@ -204,10 +197,6 @@ export function resolveConfig(cwd: string): OtelConfig {
     process.env.PI_OTEL_MAX_ATTRIBUTE_BYTES ?? merged?.maxAttributeBytes,
   );
 
-  const spanNaming = normalizeSpanNaming(
-    process.env.PI_OTEL_SPAN_NAMING ?? merged?.spanNaming ?? "genai",
-  );
-
   const sampleRatio =
     typeof merged?.sampleRatio === "number" ? merged.sampleRatio : 1.0;
 
@@ -225,7 +214,6 @@ export function resolveConfig(cwd: string): OtelConfig {
     serviceName,
     captureContent,
     maxAttributeBytes,
-    spanNaming,
     sampleRatio,
     propagateToShell:
       envTrue(process.env.PI_OTEL_PROPAGATE_TO_SHELL) ||

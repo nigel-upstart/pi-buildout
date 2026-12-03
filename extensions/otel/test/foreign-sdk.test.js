@@ -1,3 +1,5 @@
+// Modified from upstream pi-otel 0.3.0: the removed `spanNaming` option is no
+// longer passed; spans always use the GenAI names.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -23,7 +25,6 @@ const cfg = {
   headers: {},
   serviceName: "pi-otel-test",
   captureContent: "metadata_only",
-  spanNaming: "legacy",
   sampleRatio: 1,
   signals: { traces: true, metrics: false, logs: false },
   resourceAttributes: {},

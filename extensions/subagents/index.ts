@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { completeSimple, StringEnum } from "@earendil-works/pi-ai/compat";
+import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import {
@@ -17,6 +17,7 @@ import {
 import type { ExtensionAPI, ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import type { TUnsafe } from "typebox";
 import {
   CONTEXT_MODES,
   MAX_WAIT_TEXT_CHARS,
@@ -53,8 +54,19 @@ const AUTH_HEADERS_ENV = "PI_SIMPLE_SUBAGENT_AUTH_HEADERS";
 const SELF_EXTENSION_PATH = fileURLToPath(import.meta.url);
 const AUTH_BRIDGE_PATH = join(dirname(SELF_EXTENSION_PATH), "auth-bridge.ts");
 
+/**
+ * A provider-portable `{ type: "string", enum }` schema. Pi 1.6.0's `StringEnum` returns a pi-schema `Schema`,
+ * which TypeBox's `Type.Object` cannot infer, so keep the same wire shape as a TypeBox schema.
+ */
+function stringEnum<const TValues extends readonly string[]>(
+  values: TValues,
+  options: { description: string },
+): TUnsafe<TValues[number]> {
+  return Type.Unsafe<TValues[number]>({ type: "string", enum: [...values], ...options });
+}
+
 const SubagentParameters = Type.Object({
-  action: StringEnum(["create", "list", "status", "wait", "steer", "follow_up", "interrupt", "stop"] as const, {
+  action: stringEnum(["create", "list", "status", "wait", "steer", "follow_up", "interrupt", "stop"] as const, {
     description:
       "create a child; inspect transcript diagnostics with status; wait for only its final text and metadata (no partial output on timeout); steer now; queue follow_up; interrupt its current operation; or stop its process",
   }),
@@ -74,12 +86,12 @@ const SubagentParameters = Type.Object({
     }),
   ),
   effort: Type.Optional(
-    StringEnum(THINKING_LEVELS, {
+    stringEnum(THINKING_LEVELS, {
       description: "Optional reasoning effort. Preserve an effort explicitly requested by the user, for example high.",
     }),
   ),
   contextMode: Type.Optional(
-    StringEnum(CONTEXT_MODES, {
+    stringEnum(CONTEXT_MODES, {
       description:
         "For create: task_compacted (default) seeds task-specific parent conversation context; none skips parent conversation and compaction, starting with only the task. This does not isolate files, credentials, project instructions, settings, skills, or extensions.",
     }),

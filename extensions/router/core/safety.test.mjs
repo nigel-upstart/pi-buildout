@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { conservativeFeatures } from "./features.ts";
 import {
+  ActionPlanSchema,
   deriveSafetyPolicy,
   initialLifecycle,
   migrateLifecycle,
@@ -118,6 +119,23 @@ describe("irreversible action plans", () => {
     const invalid = actionPlan();
     invalid.steps[0].target = "staging/keyring";
     assert.match(validateActionPlan(invalid).errors.join("\n"), /undeclared target: staging\/keyring/);
+  });
+
+  it("states the exact target-match contract in the model-facing schema", () => {
+    assert.match(
+      ActionPlanSchema.properties.targets.description,
+      /each steps\[\]\.target must exactly equal one of these/i,
+    );
+    assert.match(
+      ActionPlanSchema.properties.steps.items.properties.target.description,
+      /verbatim from a top-level targets entry/,
+    );
+  });
+
+  it("still rejects a near-miss target instead of normalizing it", () => {
+    const invalid = actionPlan();
+    invalid.steps[0].target = "production";
+    assert.equal(validateActionPlan(invalid).success, false);
   });
 });
 

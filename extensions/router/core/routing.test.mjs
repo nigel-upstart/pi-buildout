@@ -116,6 +116,53 @@ describe("deriveArchetype", () => {
     );
   });
 
+  it("routes a zero-tool informational environment query as fast classification", () => {
+    // "what is my cwd?": the classifier labeled it a non-coding tool workflow that needs no tools.
+    const zeroTool = {
+      ...conservativeFeatures(),
+      intent: "answer",
+      workflowType: "noncoding_tool_workflow",
+      actionMode: "information_only",
+      toolDependence: "none",
+      horizon: "one_response",
+      contextShape: "short",
+      risk: "low",
+      ambiguity: "low",
+      confidence: 1,
+      expectedAgentTurns: 1,
+      expectedToolOutputTokens: 500,
+    };
+    const decision = deriveArchetype(zeroTool);
+    assert.equal(decision.archetype, "fast_classification");
+    assert.ok(decision.reasons.includes("zero-tool information-only answer in a single response"));
+
+    for (const [field, value] of [
+      ["toolDependence", "terminal_heavy"],
+      ["toolDependence", "light"],
+      ["actionMode", "local_read"],
+      ["horizon", "single_pr"],
+      ["intent", "operate"],
+    ]) {
+      assert.equal(
+        deriveArchetype({ ...zeroTool, [field]: value }).archetype,
+        "deliberate_tool_workflow",
+        `${field}: ${value} must keep the procedural route`,
+      );
+    }
+
+    // Terminal-backed OTEL environment-variable inspection stays a deliberate tool workflow.
+    assert.equal(
+      deriveArchetype({
+        ...zeroTool,
+        intent: "diagnose",
+        actionMode: "local_read",
+        toolDependence: "terminal_heavy",
+        expectedAgentTurns: 2,
+      }).archetype,
+      "deliberate_tool_workflow",
+    );
+  });
+
   it("keeps critical ambiguous advice out of review routing when review is only inferred", () => {
     const features = {
       ...conservativeFeatures(),

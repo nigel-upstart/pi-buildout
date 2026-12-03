@@ -8,8 +8,7 @@ A vendored, `pi-buildout`-owned fork of [`pi-otel`](https://github.com/Nikiforov
 The fork is implemented, tested, CI-gated, and installed by default in the extension bundle and checkout installer.
 It is opt-out: `PI_OTEL_DISABLED=1` or `otel.enabled=false` disables export; `--without-otel` omits it from the checkout
 installer. **Its default profile exports full prompt/tool content to the staging collector**, so review it before
-installation. Remove the separately published `npm:pi-otel` package first: provider scoping lets another OTel SDK
-coexist, but two Pi lifecycle instrumentations would duplicate Pi telemetry.
+installation. Provider scoping lets a foreign OTel SDK own the global providers without disabling Pi telemetry.
 
 The ownership decision and rollback are in
 [`specs/otel-ownership-decision.md`](../../specs/otel-ownership-decision.md). Convention mappings, supported launch
@@ -81,10 +80,32 @@ Two notes:
 The constants are asserted equal to the registry package's own exports, so a registry upgrade that renames a key fails a
 test instead of drifting silently.
 
+## Span names
+
+Migration note, 2026-12-01 ([#45](https://github.com/nigel-upstart/pi-buildout/issues/45)): the upstream
+`spanNaming: "legacy"` mode is removed, and the fork emits only the GenAI span names. The `otel.spanNaming` setting and
+the `PI_OTEL_SPAN_NAMING` environment variable no longer exist. A leftover value in settings or the environment is
+ignored and cannot restore the old names.
+
+| Removed span name | Emitted span name | `gen_ai.operation.name` | `SpanKind` |
+| --- | --- | --- | --- |
+| `pi.interaction` | `invoke_agent pi` | `invoke_agent` | `INTERNAL` |
+| `pi.llm_request` | `chat {model}` (`chat` when the model is unknown) | `chat` | `CLIENT` |
+| `pi.tool.{tool}` | `execute_tool {tool}` | `execute_tool` | `INTERNAL` |
+
+- `pi.turn` has no GenAI equivalent and keeps its name, with no `SpanKind` set.
+- Every `pi.*` **attribute** is unchanged (`pi.session.id`, `pi.cwd`, `pi.tool.name`, `pi.tool.input`, and the rest), as
+  are the `pi.*` log event names such as `pi.llm_request.error`. A test pins the exact `pi.*` attributes on each span.
+- Spans also always carry `gen_ai.agent.name=pi` on the agent span and the normalized `gen_ai.provider.name` on chat
+  spans. Under `legacy` these were omitted.
+- The managed profile already resolved to GenAI naming, so this changes the wire output only for installs that set
+  `spanNaming: "legacy"` explicitly. Any saved query, dashboard, or monitor that filtered on the removed names must be
+  repointed at the emitted names, or at `gen_ai.operation.name`, which is stable across models and tools.
+
 ## Configuration
 
 The bundle uses the current owner profile as defaults: enabled, `https://corp-otel-staging-1.upstart.com`,
-`http/protobuf`, service `pi-coding-agent`, GenAI span naming, `captureContent=full`, sample ratio 1, and all three
+`http/protobuf`, service `pi-coding-agent`, `captureContent=full`, sample ratio 1, and all three
 signals on. Environment variables and Pi `otel` settings still override these defaults.
 
 All three signals on is the intended default: `otel.signals.{traces,metrics,logs}` each resolve `true` unless set to
@@ -116,6 +137,51 @@ extension's clamp — hence a dedicated setting.
 The default preserves upstream behavior exactly: without this setting, capture is still clipped at 60 KiB. Raising it is
 what allows full-fidelity capture to actually leave the machine. A value outside the supported range falls back to the
 default rather than disabling capture or exporting an unbounded attribute.
+
+### Why the default stays at 60 KiB
+
+The default was checked against the `corp-otel-gateway` collector that the bundled endpoint points at
+([#48](https://github.com/nigel-upstart/pi-buildout/issues/48)). Raising it would not get more content into Datadog,
+and it would make it more likely that the gateway rejects a whole export batch. The limits below come from the gateway
+configuration at `teamupstart/corp-otel-gateway@68c6419` (merged `main`, image `opentelemetry-collector-contrib:0.158.0`).
+The running pods were not inspected. The two measured rows come from that same image run locally.
+
+| Stage | Limit | Source |
+| --- | --- | --- |
+| Datadog APM span tags | String values over **25,000 bytes** are cut to 25,000 bytes plus `...` | Measured, plus `MaxMetaValLen` in `datadog-agent/pkg/trace` v0.80.2, pinned by `datadogexporter` v0.158.0 |
+| Gateway OTLP/HTTP receiver | **20 MiB** per request body, counted after decompression. A larger request is rejected whole with HTTP 400 | Measured, plus `confighttp` v0.158.0 default (the gateway sets no `max_request_body_size`) |
+| Gateway OTLP/gRPC receiver (staging only) | **4 MiB** per message | grpc-go default (the gateway sets no `max_recv_msg_size_mib`) |
+| Gateway `filter/limits` | Drops spans with more than 128 attributes, by count, not size | `collector-config.yaml` |
+| Gateway `batch/traces` | Batches of 1,024 spans (at most 10,000), flushed every 10 s, merged across clients. This runs after the receiver, so the 20 MiB limit still applies to each client export | `collector-config.yaml` |
+| Gateway `memory_limiter` | Refuses data above 55% of the container memory limit (about 563 MiB of 1 GiB), and forces GC at 80%. Staging and prod are both 1 GiB at `68c6419`; #48 gave 2 GiB for prod, which is out of date | `collector-config.yaml`, staging-1 and prod Helm values |
+| S3 raw archive (`awss3/traces`) | Keeps the full value. Each batch holds up to 10,000 spans from all clients for 1 minute, in a 32 MiB byte-sized queue | `collector-config.yaml` |
+
+What this means for the cap:
+
+- **Datadog shows at most 25,000 bytes of any content attribute.** The 60 KiB default already sends more than Datadog
+  keeps, so raising it only adds bytes that Datadog drops. The S3 raw archive is the only sink that keeps the rest.
+- **Larger caps make it easier to fill the receiver limit.** A tool span carries the cap four times: the input as
+  `pi.tool.input` and `gen_ai.tool.call.arguments`, and the result as `pi.tool.output` and `gen_ai.tool.call.result`.
+  A chat span carries it twice, and `gen_ai.input.messages` reaches the cap in any long session because it holds the
+  whole conversation. By default the SDK's `BatchSpanProcessor` sends up to 512 spans per request and flushes every 5
+  seconds. The exporter also does not compress unless `OTEL_EXPORTER_OTLP_COMPRESSION` is set.
+  The table shows the most tool spans that reach the cap which fit in one request under the 20 MiB limit. It counts
+  attribute values only, so the real number is lower once OTLP encoding and the other spans in the batch are added.
+
+  | Cap | Tool spans that reach the cap, per request (at most) |
+  | --- | --- |
+  | 60 KiB (default) | 85 |
+  | 256 KiB | 19 |
+  | 1 MiB | 4 |
+
+  Compression does not help, because the limit applies after decompression. The SDK does not retry a 400, so every span
+  in a rejected request is lost. Over gRPC the limit is 4 MiB, so the 60 KiB default allows at most 17.
+- **The cap applies only to span content attributes.** This setting does not clamp log record bodies, including bodies
+  that other extensions send through `pi-otel:log`. So Datadog's log-size limits do not bear on choosing it.
+
+A deployment that exports to a different collector, or one that needs full values in the S3 archive, can still raise
+`otel.maxAttributeBytes`. The content of every span exported in one 5-second batch, plus encoding overhead, needs to
+stay under that receiver's request limit. That content is up to 4 × cap per tool span and 2 × cap per chat span.
 
 ## Metrics and identity
 

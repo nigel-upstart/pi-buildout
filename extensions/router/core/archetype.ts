@@ -24,6 +24,17 @@ export type ArchetypeDecision = {
   requiresIndependentReview: boolean;
 };
 
+// Operate intent keeps the procedural route even when the classifier reports no tools.
+function isZeroToolNoncodingAnswer(features: TaskFeatures): boolean {
+  return (
+    features.workflowType === "noncoding_tool_workflow" &&
+    features.intent !== "operate" &&
+    features.actionMode === "information_only" &&
+    features.toolDependence === "none" &&
+    features.horizon === "one_response"
+  );
+}
+
 export function deriveArchetype(features: TaskFeatures): ArchetypeDecision {
   const reasons: string[] = [];
   let archetype: Archetype;
@@ -67,6 +78,11 @@ export function deriveArchetype(features: TaskFeatures): ArchetypeDecision {
   ) {
     archetype = "long_context_synthesis";
     reasons.push(`context shape is ${features.contextShape}`);
+  } else if (isZeroToolNoncodingAnswer(features)) {
+    // The classifier can label an environment fact already in session context ("what is my cwd?") as a
+    // non-coding tool workflow. With no tools, no action, and one response there is no procedure to run.
+    archetype = "fast_classification";
+    reasons.push("zero-tool information-only answer in a single response");
   } else if (features.workflowType === "noncoding_tool_workflow" || features.intent === "operate") {
     archetype = "deliberate_tool_workflow";
     reasons.push("non-coding procedural workflow");

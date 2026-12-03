@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { findCleanPackage, minimumPatchVersion, readBaselineManifest } from "./skills-patch-packages.mjs";
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const installer = join(root, "scripts/install-extensions.sh");
 const packageName = "@earendil-works/pi-coding-agent";
@@ -69,7 +71,7 @@ async function managedFixture(context) {
   const result = await fixture(context);
   const managed = join(result.agent, "install");
   const pointer = join(managed, "current-version");
-  const active = join(managed, "releases/1.0.3/node_modules", packageName);
+  const active = join(managed, "releases", minimumPatchVersion, "node_modules", packageName);
   await mkdir(managed, { recursive: true });
   const launcher = join(result.agent, "bin/pi");
   // Official signature only, not a copy of the launcher. Execution must never occur.
@@ -81,22 +83,24 @@ async function managedFixture(context) {
   );
   // The install project is not the active Pi package.
   await manifest(managed, { name: "pi-managed-install", version: "0.0.0" });
-  await writeFile(pointer, "1.0.3\n");
-  await manifest(active, { name: packageName, version: "1.0.3" });
+  await writeFile(pointer, `${minimumPatchVersion}\n`);
+  await manifest(active, { name: packageName, version: minimumPatchVersion });
   return { ...result, managed, pointer, active };
 }
 
-test("managed launcher patches the active 1.0.3 release without invoking npm", async (context) => {
+test(`managed launcher patches the active ${minimumPatchVersion} release without invoking npm`, async (context) => {
   const f = await managedFixture(context);
-  const sums = await readFile(join(root, "patches/pi-1.0.3/baseline.sha256"), "utf8");
-  for (const line of sums.trim().split("\n")) {
-    const [, path] = line.split(/\s+/u);
-    await mkdir(dirname(join(f.active, path)), { recursive: true });
-    await copyFile(join(root, "node_modules/pi-coding-agent-1.0.3", path), join(f.active, path));
+  const { packageRoot, problem } = await findCleanPackage(minimumPatchVersion, { requireDependencies: false });
+  assert.ok(packageRoot, problem);
+  const { present } = await readBaselineManifest(minimumPatchVersion);
+  for (const { relativePath } of present) {
+    const destination = join(f.active, relativePath);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(join(packageRoot, relativePath), destination);
   }
   const result = await f.run();
   assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /Applied \/skills patch for pi 1\.0\.3/u);
+  assert.ok(result.stdout.includes(`Applied /skills patch for pi ${minimumPatchVersion}\n`), result.stdout);
   const again = await f.run();
   assert.equal(again.code, 0, again.stderr);
   assert.match(again.stdout, /already applied/u);
@@ -149,10 +153,10 @@ for (const problem of [
         await writeFile(join(f.active, "package.json"), "{broken");
         break;
       case "version mismatch":
-        await manifest(f.active, { name: packageName, version: "1.0.4" });
+        await manifest(f.active, { name: packageName, version: "9.9.9" });
         break;
       case "wrong identity":
-        await manifest(f.active, { name: "unrelated", version: "1.0.3" });
+        await manifest(f.active, { name: "unrelated", version: minimumPatchVersion });
         break;
       default:
         assert.fail(problem);
@@ -315,13 +319,16 @@ for (const value of [
   });
 }
 
-test("explicit Pi identity works and pre-1.0.3 remains unsupported", async (context) => {
+test("explicit Pi identity works but retired releases are rejected", async (context) => {
   const f = await fixture(context);
   const pkg = join(f.directory, "explicit");
   await manifest(pkg);
   located(await f.run(undefined, { PI_PACKAGE_DIR: pkg }));
-  await manifest(pkg, { name: packageName, version: "1.0.2" });
-  located(await f.run(undefined, { PI_PACKAGE_DIR: pkg }), "1.0.2");
+  const retiredVersion = "1.5.2";
+  await manifest(pkg, { name: packageName, version: retiredVersion });
+  const result = await f.run(undefined, { PI_PACKAGE_DIR: pkg });
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /Unsupported Pi version 1\.5\.2/u);
   await f.noNpm();
 });
 

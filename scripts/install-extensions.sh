@@ -6,7 +6,6 @@ AGENT_DIR=${PI_AGENT_DIR:-"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"}
 EXTENSION_DIR="$AGENT_DIR/extensions"
 APPLY_SKILLS_PATCH=1
 EXTENSIONS=(clear effort markdown-backlinks router subagents otel)
-# Remove `npm:pi-otel` from settings first: two Pi lifecycle extensions would duplicate telemetry.
 # --without-otel remains available for deployments that cannot export telemetry.
 WITH_OTEL=1
 INSTALL_EXTENSIONS=1
@@ -203,7 +202,6 @@ find_global_pi_package() {
 for arg in "$@"; do
   case "$arg" in
     --skip-skill-loading-patch) APPLY_SKILLS_PATCH=0 ;;
-    --with-otel) WITH_OTEL=1 ;;
     --without-otel) WITH_OTEL=0 ;;
     --skip-extensions) INSTALL_EXTENSIONS=0 ;;
     -h | --help)
@@ -214,7 +212,6 @@ for arg in "$@"; do
         printf 'Usage: %s [--skip-skill-loading-patch] [--without-otel] [--skip-extensions]\n' "$(basename "$0")"
         printf '  --without-otel     omit the bundled OpenTelemetry extension.\n'
         printf '  --skip-extensions  apply only the /skills patch.\n'
-        printf '  Remove npm:pi-otel from Pi settings first to avoid duplicate telemetry.\n'
       fi
       exit 0
       ;;
@@ -251,7 +248,7 @@ if [[ -z "$PI_PACKAGE_DIR" ]]; then
   fi
 fi
 if [[ -z "$PI_PACKAGE_DIR" ]] || ! is_pi_package "$PI_PACKAGE_DIR"; then
-  printf 'Could not locate @earendil-works/pi-coding-agent; install Pi >=1.0.1 or set PI_PACKAGE_DIR.\n' >&2
+  printf 'Could not locate @earendil-works/pi-coding-agent; install Pi >=1.6.0 or set PI_PACKAGE_DIR.\n' >&2
   exit 1
 fi
 PI_PACKAGE_DIR=$(realpath "$PI_PACKAGE_DIR")
@@ -261,30 +258,16 @@ PI_VERSION=$(node -e '
   const version = require(process.argv[1]).version;
   const match = typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!match || (match[4] && match[4].split(".").some(identifier => /^0\d+$/.test(identifier)))) {
-    console.error(`Invalid Pi version: ${String(version)}. Pi >=1.0.1 is required.`);
+    console.error(`Invalid Pi version: ${String(version)}. Pi >=1.6.0 is required.`);
     process.exit(1);
   }
   const [, major, minor, patch, prerelease] = match;
-  if (BigInt(major) < 1n || (BigInt(major) === 1n && BigInt(minor) === 0n && (BigInt(patch) < 1n || (BigInt(patch) === 1n && prerelease)))) {
-    console.error(`Unsupported Pi version ${version}; Pi >=1.0.1 is required. Upgrade Pi before installing.`);
+  if (BigInt(major) < 1n || (BigInt(major) === 1n && (BigInt(minor) < 6n || (BigInt(minor) === 6n && BigInt(patch) === 0n && prerelease)))) {
+    console.error(`Unsupported Pi version ${version}; Pi >=1.6.0 is required. Upgrade Pi before installing.`);
     process.exit(1);
   }
   process.stdout.write(version);
 ' "$PI_PACKAGE_DIR/package.json")
-
-# The router requires the custom-run preparation and busy-start semantics introduced in Pi 1.2.0.
-# Keep patch-only mode usable on older releases; fail before touching any installed extensions.
-if ((INSTALL_EXTENSIONS)); then
-  # shellcheck disable=SC2016
-  node -e '
-    const version = process.argv[1];
-    const match = /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?/.exec(version);
-    if (BigInt(match[1]) < 1n || (BigInt(match[1]) === 1n && (BigInt(match[2]) < 2n || (BigInt(match[2]) === 2n && BigInt(match[3]) === 0n && match[4])))) {
-      console.error(`Unsupported Pi version ${version}; installing extensions requires Pi >=1.2.0. Upgrade Pi before installing.`);
-      process.exit(1);
-    }
-  ' "$PI_VERSION"
-fi
 
 if ((INSTALL_EXTENSIONS)) && [[ -e "$EXTENSION_DIR/otel" || -L "$EXTENSION_DIR/otel" ]]; then
   # Never replace or remove an unrelated Pi extension occupying the managed name.
