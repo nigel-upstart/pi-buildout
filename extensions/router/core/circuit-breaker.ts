@@ -275,7 +275,15 @@ export function recordCircuitSuccess(
   let changed = advanced.transitions.length > 0;
   for (const key of [endpointKey(input.provider, input.modelId), providerKey(input.provider)]) {
     const existing = next.get(key);
-    if (existing?.lastSuccessAt !== undefined && existing.lastSuccessAt >= input.now) continue;
+    // A success at the recorded success time is a duplicate only if no failure was applied since;
+    // within one millisecond, application order is the only ordering evidence.
+    if (
+      existing?.lastSuccessAt !== undefined &&
+      (existing.lastSuccessAt > input.now ||
+        (existing.lastSuccessAt === input.now && existing.consecutiveFailures === 0 && existing.state === "closed"))
+    ) {
+      continue;
+    }
     // A failure another process recorded after this success is newer evidence; keep it, but remember
     // the success so failures observed before it stay ignored.
     if (existing && existing.updatedAt > input.now) {

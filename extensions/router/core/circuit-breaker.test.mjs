@@ -175,6 +175,18 @@ describe("circuit breaker state machine", () => {
     assert.equal(recordCircuitSuccess(store, { ...endpoint, now: T0 - 1 }).store, store);
   });
 
+  it("closes on a success applied after a failure in the same millisecond", () => {
+    const succeeded = recordCircuitSuccess(new Map(), { ...endpoint, now: T0 }).store;
+    const exhausted = fail(succeeded, "quota", T0);
+    assert.equal(exhausted.transitions[0]?.to, "open");
+    const recovered = recordCircuitSuccess(exhausted.store, { ...endpoint, now: T0 });
+    assert.deepEqual(
+      recovered.transitions.map(({ scope, from, to }) => [scope, from, to]),
+      [["provider", "open", "closed"]],
+    );
+    assert.equal(circuitVerdict(recovered.store, endpoint.provider, endpoint.modelId, T0).usable, true);
+  });
+
   it("remembers a success on a healthy circuit so an older quota failure applied later is ignored", () => {
     const healthy = recordCircuitSuccess(new Map(), { ...endpoint, now: T0 + 5 });
     assert.deepEqual(healthy.transitions, []);
