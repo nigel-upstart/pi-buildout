@@ -111,10 +111,11 @@ describe("circuit breaker state machine", () => {
 
   it("does not extend the cooldown of a circuit that is still open", () => {
     const { store } = failTimes(3, "server_error", T0);
-    const before = store.get("endpoint:openai-codex/gpt-6-sol");
+    const before = structuredClone(store.get("endpoint:openai-codex/gpt-6-sol"));
     const update = fail(store, "server_error", T0 + 30_000);
     assert.deepEqual(update.transitions, []);
     assert.deepEqual(update.store.get("endpoint:openai-codex/gpt-6-sol"), before);
+    assert.deepEqual(store.get("endpoint:openai-codex/gpt-6-sol"), before);
   });
 
   it("opens the whole provider immediately on quota exhaustion and after repeated auth failures", () => {
@@ -194,6 +195,14 @@ describe("circuit breaker state machine", () => {
     assert.deepEqual(replayed.transitions, []);
     assert.equal(replayed.store.get("endpoint:openai-codex/gpt-6-sol").consecutiveFailures, 1);
     assert.equal(replayed.store.get("endpoint:openai-codex/gpt-6-sol").lastSuccessAt, T0 + 10);
+  });
+
+  it("does not count a failure applied after the stale window against a newer streak", () => {
+    const later = T0 + DEFAULT_CIRCUIT_BREAKER_CONFIG.staleAfterMs + 1;
+    const newer = failTimes(2, "server_error", later).store;
+    const replayed = fail(newer, "server_error", T0);
+    assert.deepEqual(replayed.transitions, []);
+    assert.equal(replayed.store.get("endpoint:openai-codex/gpt-6-sol").consecutiveFailures, 2);
   });
 
   it("does not count a failure observed during the cooldown as a failed half-open trial", () => {

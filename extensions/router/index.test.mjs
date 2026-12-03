@@ -755,9 +755,10 @@ async function flushMicrotasks() {
   await new Promise(setImmediate);
 }
 
-async function waitUntil(predicate) {
-  // Fallback and routing paths read the circuit state file, so allow for real file I/O.
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function waitUntil(predicate, timeoutMs = 2_000) {
+  // Fallback and routing paths read the circuit state file, so wait on elapsed time, not a tick count.
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; attempt < 20 || Date.now() < deadline; attempt++) {
     if (predicate()) return;
     await new Promise(setImmediate);
   }

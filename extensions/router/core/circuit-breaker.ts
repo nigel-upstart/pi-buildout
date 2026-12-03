@@ -195,6 +195,8 @@ function failRecord(
   // A failure observed before a newer answered request is no longer consecutive evidence.
   if (existing?.lastSuccessAt !== undefined && now < existing.lastSuccessAt) return { record: existing };
   if (existing?.consecutiveFailures === 0 && existing.updatedAt > now) return { record: existing };
+  // A failure applied late that is older than the stale window is not consecutive with newer evidence.
+  if (existing && existing.updatedAt - now >= config.staleAfterMs) return { record: existing };
   const lastSuccess = existing?.lastSuccessAt === undefined ? {} : { lastSuccessAt: existing.lastSuccessAt };
   const observedAt = Math.max(now, existing?.updatedAt ?? now);
   const consecutiveFailures = Math.min((existing?.consecutiveFailures ?? 0) + 1, MAX_CONSECUTIVE_FAILURES);
