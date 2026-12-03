@@ -168,9 +168,49 @@ describe("circuit breaker state machine", () => {
     assert.equal(circuitVerdict(stale.store, endpoint.provider, endpoint.modelId, T0 + 10).usable, false);
   });
 
-  it("returns the same store when a success changes nothing", () => {
-    const store = new Map();
+  it("returns the same store when a success adds no newer evidence", () => {
+    const store = recordCircuitSuccess(new Map(), { ...endpoint, now: T0 }).store;
     assert.equal(recordCircuitSuccess(store, { ...endpoint, now: T0 }).store, store);
+    assert.equal(recordCircuitSuccess(store, { ...endpoint, now: T0 - 1 }).store, store);
+  });
+
+  it("remembers a success on a healthy circuit so an older quota failure applied later is ignored", () => {
+    const healthy = recordCircuitSuccess(new Map(), { ...endpoint, now: T0 + 5 });
+    assert.deepEqual(healthy.transitions, []);
+    assert.equal(healthy.store.get("provider:openai-codex").lastSuccessAt, T0 + 5);
+    assert.equal(healthy.store.get("endpoint:openai-codex/gpt-6-sol").lastSuccessAt, T0 + 5);
+    const replayed = fail(healthy.store, "quota", T0 + 2);
+    assert.deepEqual(replayed.transitions, []);
+    assert.equal(circuitVerdict(replayed.store, endpoint.provider, endpoint.modelId, T0 + 5).usable, true);
+    // A quota failure after the success is new evidence and still opens the provider.
+    assert.equal(fail(healthy.store, "quota", T0 + 6).transitions[0]?.to, "open");
+  });
+
+  it("ignores a failure observed before a success even after newer failures were counted", () => {
+    const first = fail(new Map(), "server_error", T0).store;
+    const succeeded = recordCircuitSuccess(first, { ...endpoint, now: T0 + 10 }).store;
+    const newer = fail(succeeded, "server_error", T0 + 20).store;
+    const replayed = fail(newer, "server_error", T0 + 5);
+    assert.deepEqual(replayed.transitions, []);
+    assert.equal(replayed.store.get("endpoint:openai-codex/gpt-6-sol").consecutiveFailures, 1);
+    assert.equal(replayed.store.get("endpoint:openai-codex/gpt-6-sol").lastSuccessAt, T0 + 10);
+  });
+
+  it("does not count a failure observed during the cooldown as a failed half-open trial", () => {
+    const { store } = failTimes(3, "server_error", T0);
+    const openedUntil = store.get("endpoint:openai-codex/gpt-6-sol").openedUntil;
+    const halfOpen = advanceCircuits(store, openedUntil + 1).store;
+    assert.equal(halfOpen.get("endpoint:openai-codex/gpt-6-sol").openedUntil, openedUntil);
+    // Another process replays a failure from the cooldown after this circuit became half-open.
+    const restored = parseCircuitStore(JSON.parse(JSON.stringify(serializeCircuitStore(halfOpen))));
+    const replayed = fail(restored, "server_error", openedUntil - 1);
+    assert.deepEqual(replayed.transitions, []);
+    assert.equal(
+      circuitVerdict(replayed.store, endpoint.provider, endpoint.modelId, openedUntil + 2).state,
+      "half_open",
+    );
+    // The trial itself still re-opens the circuit.
+    assert.equal(fail(restored, "server_error", openedUntil + 2).transitions[0]?.to, "open");
   });
 
   it("forgets stale closed failures and bounds the number of records", () => {
@@ -210,6 +250,17 @@ describe("circuit breaker persistence", () => {
     const restored = parseCircuitStore(JSON.parse(JSON.stringify(serializeCircuitStore(store))));
     assert.deepEqual(restored, store);
     assert.equal(circuitVerdict(restored, endpoint.provider, endpoint.modelId, T0 + 10).usable, false);
+  });
+
+  it("round-trips the success time and a half-open cooldown deadline", () => {
+    const succeeded = recordCircuitSuccess(new Map(), { ...endpoint, now: T0 }).store;
+    const { store } = failTimes(3, "server_error", T0 + 1, succeeded);
+    const halfOpen = advanceCircuits(store, T0 + 2 * MINUTE).store;
+    const restored = parseCircuitStore(JSON.parse(JSON.stringify(serializeCircuitStore(halfOpen))));
+    assert.deepEqual(restored, halfOpen);
+    assert.equal(restored.get("endpoint:openai-codex/gpt-6-sol").lastSuccessAt, T0);
+    assert.equal(restored.get("endpoint:openai-codex/gpt-6-sol").state, "half_open");
+    assert.equal(restored.get("endpoint:openai-codex/gpt-6-sol").openedUntil, T0 + 3 + MINUTE);
   });
 
   it("resets to an empty store on a foreign schema or corrupt file and drops malformed records", () => {
@@ -271,6 +322,23 @@ describe("availability signal classification", () => {
       undefined,
     );
     assert.equal(classifyAvailabilitySignal({}), undefined);
+  });
+
+  it("does not treat validation errors that mention a limit word or number as availability failures", () => {
+    for (const errorMessage of [
+      "Invalid tool schema for function 'rate_limit'",
+      "Input must contain at most 500 items",
+      '400: {"error":{"message":"Invalid tool schema for function \'rate_limit\'"}}',
+      "OpenAI API error (400): array too long, at most 503 items",
+    ]) {
+      assert.equal(classifyAvailabilitySignal({ errorMessage }), undefined, errorMessage);
+    }
+    assert.equal(classifyAvailabilitySignal({ status: 400, errorMessage: "Too many requests in batch" }), undefined);
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "Anthropic API error (503): busy" }), "server_error");
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "Request failed with status code 502" }), "server_error");
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "529 overloaded_error" }), "server_error");
+    assert.equal(classifyAvailabilitySignal({ errorMessage: "Rate limit exceeded, retry later" }), "rate_limit");
+    assert.equal(classifyAvailabilitySignal({ status: 200, errorMessage: "Overloaded" }), "server_error");
   });
 
   it("requires explicit quota exhaustion evidence before counting a provider failure", () => {

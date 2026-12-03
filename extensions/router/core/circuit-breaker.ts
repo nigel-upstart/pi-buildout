@@ -42,10 +42,18 @@ export type CircuitRecord = {
   consecutiveFailures: number;
   /** Consecutive trips without an intervening success; drives the bounded cooldown backoff. */
   tripCount: number;
-  /** Epoch ms when an open circuit admits a half-open attempt. */
+  /**
+   * Epoch ms when an open circuit admits a half-open attempt. A half-open record keeps it, so a
+   * failure observed during the cooldown is not mistaken for a failed recovery trial.
+   */
   openedUntil?: number;
   /** Epoch ms of the last availability observation. */
   updatedAt: number;
+  /**
+   * Epoch ms of the newest answered request. A failure observed before it is older evidence and is
+   * ignored when it is applied late (a queued write, or another process's backlog).
+   */
+  lastSuccessAt?: number;
   lastSignal?: CircuitFailureSignal;
 };
 
@@ -161,9 +169,8 @@ export function advanceCircuits(store: CircuitStore, now: number): CircuitUpdate
   for (const [key, record] of store) {
     if (record.state !== "open" || effectiveState(record, now) !== "half_open") continue;
     const at = record.openedUntil ?? now;
-    // Expiry keeps the timestamp of the most recent availability observation.
+    // Expiry keeps the timestamp of the most recent availability observation and the cooldown deadline.
     const halfOpen: CircuitRecord = { ...record, state: "half_open" };
-    delete halfOpen.openedUntil;
     next.set(key, halfOpen);
     transitions.push(transitionOf(halfOpen, "open", at));
   }
@@ -181,7 +188,14 @@ function failRecord(
   // An attempt that reached a still-open circuit (an operator selection, or a race with another
   // process) does not extend its cooldown; the circuit is already doing its job.
   if (existing && from === "open") return { record: existing };
+  // A failure observed during the cooldown that preceded this half-open state is not a trial result.
+  if (existing && from === "half_open" && existing.openedUntil !== undefined && now < existing.openedUntil) {
+    return { record: existing };
+  }
+  // A failure observed before a newer answered request is no longer consecutive evidence.
+  if (existing?.lastSuccessAt !== undefined && now < existing.lastSuccessAt) return { record: existing };
   if (existing?.consecutiveFailures === 0 && existing.updatedAt > now) return { record: existing };
+  const lastSuccess = existing?.lastSuccessAt === undefined ? {} : { lastSuccessAt: existing.lastSuccessAt };
   const observedAt = Math.max(now, existing?.updatedAt ?? now);
   const consecutiveFailures = Math.min((existing?.consecutiveFailures ?? 0) + 1, MAX_CONSECUTIVE_FAILURES);
   const threshold =
@@ -200,6 +214,7 @@ function failRecord(
         consecutiveFailures,
         tripCount: existing?.tripCount ?? 0,
         updatedAt: observedAt,
+        ...lastSuccess,
         lastSignal: signal,
       },
     };
@@ -212,6 +227,7 @@ function failRecord(
     tripCount,
     openedUntil: observedAt + cooldownFor(signal, tripCount, config),
     updatedAt: observedAt,
+    ...lastSuccess,
     lastSignal: signal,
   };
   return { record, transition: transitionOf(record, from, observedAt) };
@@ -241,8 +257,9 @@ export function recordCircuitFailure(
 
 /**
  * Records an attempt that the endpoint answered. It closes the endpoint and its provider: the
- * provider has demonstrably served a request with this account. Keeping a closed record with zero
- * failures lets a later transaction recognize a stale failure queued before this success.
+ * provider has demonstrably served a request with this account. Both records keep the success time,
+ * even when already healthy, so a failure observed earlier but applied later cannot count against
+ * them. That costs one state write per answered request.
  */
 export function recordCircuitSuccess(
   store: CircuitStore,
@@ -256,22 +273,39 @@ export function recordCircuitSuccess(
   let changed = advanced.transitions.length > 0;
   for (const key of [endpointKey(input.provider, input.modelId), providerKey(input.provider)]) {
     const existing = next.get(key);
-    if (!existing || (existing.state === "closed" && existing.consecutiveFailures === 0)) continue;
-    // A failure another process recorded after this success is newer evidence; keep it.
-    if (existing.updatedAt > input.now) continue;
+    if (existing?.lastSuccessAt !== undefined && existing.lastSuccessAt >= input.now) continue;
+    // A failure another process recorded after this success is newer evidence; keep it, but remember
+    // the success so failures observed before it stay ignored.
+    if (existing && existing.updatedAt > input.now) {
+      next.set(key, { ...existing, lastSuccessAt: input.now });
+      changed = true;
+      continue;
+    }
     // Success on a still-open circuit only happens outside router selection; it is still evidence.
-    const closed: CircuitRecord = {
-      scope: existing.scope,
-      provider: existing.provider,
-      ...(existing.modelId === undefined ? {} : { modelId: existing.modelId }),
-      state: "closed",
-      consecutiveFailures: 0,
-      tripCount: 0,
-      updatedAt: input.now,
-    };
+    const closed: CircuitRecord =
+      key === providerKey(input.provider)
+        ? {
+            scope: "provider",
+            provider: input.provider,
+            state: "closed",
+            consecutiveFailures: 0,
+            tripCount: 0,
+            updatedAt: input.now,
+            lastSuccessAt: input.now,
+          }
+        : {
+            scope: "endpoint",
+            provider: input.provider,
+            modelId: input.modelId,
+            state: "closed",
+            consecutiveFailures: 0,
+            tripCount: 0,
+            updatedAt: input.now,
+            lastSuccessAt: input.now,
+          };
     next.set(key, closed);
     changed = true;
-    if (existing.state !== "closed") transitions.push(transitionOf(closed, existing.state, input.now));
+    if (existing && existing.state !== "closed") transitions.push(transitionOf(closed, existing.state, input.now));
   }
   return { store: changed ? pruneCircuits(next, input.now, config) : store, transitions };
 }
@@ -313,6 +347,24 @@ function pruneCircuits(store: CircuitStore, now: number, config: CircuitBreakerC
   return new Map(kept);
 }
 
+const RATE_LIMIT_MESSAGE =
+  /\b(?:too many requests|rate_limit_(?:error|exceeded)|rate limit(?:ed| (?:exceeded|reached|hit))|ThrottlingException)\b/i;
+const SERVER_ERROR_MESSAGE =
+  /\b(?:overloaded(?:_error)?|service unavailable|internal server error|bad gateway|gateway timeout|ServiceUnavailableException)\b/i;
+
+/**
+ * HTTP status at the start of a provider error, in the shapes Pi and provider SDKs produce:
+ * `429: {...}`, `429 Too Many Requests`, `Anthropic API error (503): ...`, `HTTP 503 ...`, or `... status code 503`.
+ * A number elsewhere in the text (for example a validation limit) is not a status.
+ */
+function statusFromErrorMessage(message: string): number | undefined {
+  const match =
+    /^\s*(?:[\w .-]+ API error \(([1-5]\d\d)\):|([1-5]\d\d)(?:\s|:|$))/i.exec(message) ??
+    /\b(?:status code|HTTP(?: status)?)\s+([1-5]\d\d)\b/i.exec(message);
+  const code = match?.slice(1).find(Boolean);
+  return code === undefined ? undefined : Number(code);
+}
+
 /**
  * Maps the observable outcome of a failed attempt to a breaker signal. Errors that say nothing about
  * availability (a malformed request, a refusal, a model-side error) return `undefined`.
@@ -323,18 +375,20 @@ export function classifyAvailabilitySignal(input: {
 }): CircuitFailureSignal | undefined {
   const message = input.errorMessage ?? "";
   if (isProviderQuotaExhaustionError(message)) return "quota";
-  const status = input.status;
+  const status = input.status ?? statusFromErrorMessage(message);
   if (status === 401 || status === 403) return "auth";
   if (status === 429) return "rate_limit";
-  if (status !== undefined && status >= 500) return "server_error";
+  if (status === 408) return "timeout";
+  if (status !== undefined && status >= 500 && status < 600) return "server_error";
+  // Any other client error is a request problem, whatever its body mentions.
+  if (status !== undefined && status >= 400 && status < 500) return undefined;
   if (/\btime[sd]?\s?out\b|timed out|ETIMEDOUT|deadline exceeded/i.test(message)) return "timeout";
   if (/ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|network error/i.test(message)) {
     return "transport";
   }
-  if (/\b429\b|rate.?limit|too many requests/i.test(message)) return "rate_limit";
-  if (/\b(?:500|502|503|504)\b|overloaded|service unavailable|internal server error/i.test(message)) {
-    return "server_error";
-  }
+  // Without a status, only explicit provider phrases and error codes count, never a bare word or number.
+  if (RATE_LIMIT_MESSAGE.test(message)) return "rate_limit";
+  if (SERVER_ERROR_MESSAGE.test(message)) return "server_error";
   return undefined;
 }
 
@@ -364,6 +418,8 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
   if (!isEpochMs(raw.updatedAt)) return undefined;
   if (state === "open" && !isEpochMs(raw.openedUntil)) return undefined;
   const lastSignal = CIRCUIT_FAILURE_SIGNALS.find((signal) => signal === raw.lastSignal);
+  // Older writers omit these optional fields; an invalid value is dropped rather than the record.
+  const keepsCooldown = (state === "open" || state === "half_open") && isEpochMs(raw.openedUntil);
   return {
     scope,
     provider: raw.provider,
@@ -371,8 +427,9 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
     state,
     consecutiveFailures: Math.floor(raw.consecutiveFailures),
     tripCount: Math.floor(raw.tripCount),
-    ...(state === "open" ? { openedUntil: raw.openedUntil as number } : {}),
+    ...(keepsCooldown ? { openedUntil: raw.openedUntil as number } : {}),
     updatedAt: raw.updatedAt,
+    ...(isEpochMs(raw.lastSuccessAt) ? { lastSuccessAt: raw.lastSuccessAt } : {}),
     ...(lastSignal ? { lastSignal } : {}),
   };
 }

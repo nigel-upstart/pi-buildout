@@ -15,6 +15,20 @@ export function isProviderQuotaExhaustionError(errorMessage?: string): boolean {
   return PROVIDER_QUOTA_ERROR_CODE.test(errorMessage) || PROVIDER_QUOTA_ERROR_MESSAGE.test(errorMessage);
 }
 
+/**
+ * Pi 1.6.0's Codex adapter replaces the typed error of a failed stream-open response with one
+ * message for every 429, including `usage_limit_reached`. The router cannot tell quota from a rate
+ * limit there, so it keeps the cross-lease breaker on the endpoint (via the 429 status) but still
+ * skips the provider's other in-lease candidates, which share the same ChatGPT plan limit.
+ */
+const PI_CODEX_USAGE_LIMIT_MESSAGE = /\bYou have hit your ChatGPT usage limit\b/;
+
+/** Whether in-lease fallback should skip the failed provider's remaining candidates. */
+export function isProviderSkipError(errorMessage?: string): boolean {
+  if (!errorMessage) return false;
+  return isProviderQuotaExhaustionError(errorMessage) || PI_CODEX_USAGE_LIMIT_MESSAGE.test(errorMessage);
+}
+
 export type FallbackResolution =
   | { action: "use_choice"; choice: RouteChoice; lease: TaskLease; reason: string; reviewFellBackToBuilder: boolean }
   | { action: "restore_previous"; choice?: RouteChoice; lease: TaskLease; reason: string };

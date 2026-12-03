@@ -782,6 +782,7 @@ async function runAdapterTurn({
   branchEntries = [],
   contextUsage = { tokens: 0, contextWindow: 128_000 },
   circuitStatePath,
+  circuitBacklogLimit,
   now,
 }) {
   const hooks = new Map();
@@ -871,6 +872,7 @@ async function runAdapterTurn({
     ...(classifySecondaryTask ? { classifySecondaryTask } : {}),
     ...(secondaryReconciliationPolicy ? { secondaryReconciliationPolicy } : {}),
     ...(circuitStatePath ? { circuitStatePath } : {}),
+    ...(circuitBacklogLimit ? { circuitBacklogLimit } : {}),
     ...(now ? { now } : {}),
   });
   // Pi stays busy through agent_end. Settlement or preparation of a new run releases the old forced prompt.
@@ -4330,11 +4332,14 @@ describe("routerExtension", () => {
   it("renders /route scope from the scoped registry in endpoint selection order", async () => {
     const commands = new Map();
     const notifications = [];
-    routerExtension({
-      on: () => {},
-      registerCommand: (name, command) => commands.set(name, command),
-      registerTool: () => {},
-    });
+    routerExtension(
+      {
+        on: () => {},
+        registerCommand: (name, command) => commands.set(name, command),
+        registerTool: () => {},
+      },
+      { circuitStatePath: join(await mkdtemp(join(tmpdir(), "pi-router-scope-circuits-")), "circuits.json") },
+    );
     const makeModel = (provider, id) => ({
       provider,
       id,
@@ -6140,6 +6145,104 @@ describe("routerExtension", () => {
       assert.equal(result.events.filter(({ kind }) => kind === "circuit_transition").length, 1);
     });
 
+    it("does not let unchanged cooldown advances evict unwritten observations from the backlog", async () => {
+      const directory = join(await mkdtemp(join(tmpdir(), "pi-router-circuit-backlog-")), "state");
+      await writeFile(directory, "blocks the state directory");
+      const path = join(directory, "circuits.json");
+      const result = await runAdapterTurn({
+        classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+        classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+        models: standardRoutingModels(),
+        sessionId: "circuit-backlog",
+        circuitStatePath: path,
+        circuitBacklogLimit: 2,
+        now: () => T0,
+        prepareTurn: false,
+      });
+      startAgentRun(result);
+      await result.hooks.get("message_end")(
+        {
+          message: {
+            role: "assistant",
+            provider: "openai-codex",
+            model: "gpt-6-sol",
+            stopReason: "error",
+            errorMessage: "HTTP 503 Service Unavailable",
+          },
+        },
+        result.ctx,
+      );
+      // Each routing refresh while the file is unwritable advances nothing.
+      for (let i = 0; i < 3; i++) await startTask(result, `Implement bounded change ${String(i)}`);
+      await rm(directory);
+      await mkdir(directory);
+      await startTask(result, "Implement the change after recovery");
+      const record = (await readCircuitFile(path)).find(({ scope }) => scope === "endpoint");
+      assert.deepEqual([record?.modelId, record?.consecutiveFailures], ["gpt-6-sol", 1]);
+    });
+
+    it("stops a built-in retry that would dispatch to a circuit its failure just opened", async () => {
+      const path = await circuitFile();
+      const configured = {
+        models: standardRoutingModels(),
+        circuitStatePath: path,
+        now: () => T0,
+        prepareTurn: false,
+      };
+      const failRetry = async (result) => {
+        result.hooks.get("turn_start")({}, result.ctx);
+        result.hooks.get("after_provider_response")({ status: 503, headers: {} });
+        await result.hooks.get("message_end")(
+          {
+            message: {
+              role: "assistant",
+              provider: result.ctx.model.provider,
+              model: result.ctx.model.id,
+              stopReason: "error",
+            },
+          },
+          result.ctx,
+        );
+        // Pi's retry calls agent.continue(): agent_start fires, before_agent_start does not.
+        result.hooks.get("agent_start")({}, result.ctx);
+      };
+      const active = await runAdapterTurn({ ...configured, mode: "active", sessionId: "circuit-retry-active" });
+      active.hooks.get("agent_start")({}, active.ctx);
+      await failRetry(active);
+      await failRetry(active);
+      assert.equal(active.abortCount, 0, "retries before the trip still reach a closed circuit");
+      await failRetry(active);
+      assert.equal(active.abortCount, 1);
+      assert.match(active.notifications.at(-1).message, /endpoint circuit open/);
+
+      const shadow = await runAdapterTurn({
+        ...configured,
+        circuitStatePath: await circuitFile(),
+        mode: "shadow",
+        sessionId: "circuit-retry-shadow",
+      });
+      shadow.hooks.get("agent_start")({}, shadow.ctx);
+      for (let i = 0; i < 3; i++) await failRetry(shadow);
+      assert.equal(shadow.abortCount, 0, "shadow mode never stops Pi");
+    });
+
+    it("reads another process's circuit state for /route scope without writing it", async () => {
+      const path = await circuitFile();
+      const result = await runAdapterTurn({
+        models: standardRoutingModels(),
+        mode: "active",
+        sessionId: "circuit-scope-refresh",
+        circuitStatePath: path,
+        now: () => T0 + 1_000,
+        prepareTurn: false,
+      });
+      const contents = JSON.stringify({ schemaVersion: 1, records: [openEndpoint("openai-codex", "gpt-6-sol")] });
+      await writeFile(path, contents, "utf8");
+      await result.commands.get("route").handler("scope", result.ctx);
+      assert.match(result.notifications.at(-1).message, /openai-codex\/gpt-6-sol.*circuit/);
+      assert.equal(await readFile(path, "utf8"), contents);
+    });
+
     function circuitLeaseFixture({ circuitStatePath, now }) {
       const hooks = new Map();
       const appended = [];
@@ -6239,7 +6342,7 @@ describe("routerExtension", () => {
       };
       const endAttempt = async (message, status) => {
         ctx.model = models.find((model) => model.provider === message.provider && model.id === message.model);
-        hooks.get("agent_start")();
+        hooks.get("agent_start")({}, ctx);
         hooks.get("turn_start")();
         if (status !== undefined) hooks.get("after_provider_response")({ status, headers: {} });
         const assistant = {
@@ -6352,6 +6455,8 @@ describe("routerExtension", () => {
 
       // An answered request from the same provider (an operator selection outside routing) closes it.
       now = T0 + 1_000;
+      const operatorModel = fixture.ctx.modelRegistry.find("openai-codex", "gpt-6-sol");
+      await fixture.hooks.get("model_select")({ model: operatorModel, source: "set" }, fixture.ctx);
       await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "stop" });
       [record] = await readCircuitFile(path);
       assert.deepEqual([record.state, record.consecutiveFailures], ["closed", 0]);
@@ -6390,8 +6495,8 @@ describe("routerExtension", () => {
         "utf8",
       );
       await fixture.endAttempt({ provider: "openai-codex", model: "gpt-6-sol", stopReason: "stop" });
-      const [record] = await readCircuitFile(path);
-      assert.deepEqual([record.scope, record.state, record.updatedAt], ["provider", "closed", T0]);
+      const record = (await readCircuitFile(path)).find(({ scope }) => scope === "provider");
+      assert.deepEqual([record.state, record.updatedAt, record.lastSuccessAt], ["closed", T0, T0]);
     });
 
     it("ignores quality failures and errors that carry no availability signal", async () => {

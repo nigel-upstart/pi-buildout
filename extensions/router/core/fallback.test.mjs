@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isProviderQuotaExhaustionError, resolveFallback, validateFallbackTopology } from "./fallback.ts";
+import {
+  isProviderQuotaExhaustionError,
+  isProviderSkipError,
+  resolveFallback,
+  validateFallbackTopology,
+} from "./fallback.ts";
 import { conservativeFeatures } from "./features.ts";
 import { createTaskLease } from "./lease.ts";
 
@@ -79,6 +84,14 @@ describe("ordinary fallback", () => {
     // Gemini's transient per-minute 429 must keep same-provider fallback.
     assert.equal(isProviderQuotaExhaustionError("Resource has been exhausted (e.g. check quota)."), false);
     assert.equal(isProviderQuotaExhaustionError(undefined), false);
+    // Pi 1.6.0's Codex stream-open message for every 429: skip the provider in-lease, but it is not
+    // definitive quota evidence for the cross-lease breaker.
+    const codexLimit = "You have hit your ChatGPT usage limit (plus plan). Try again in ~12 min.";
+    assert.equal(isProviderSkipError(codexLimit), true);
+    assert.equal(isProviderQuotaExhaustionError(codexLimit), false);
+    assert.equal(isProviderSkipError("Codex error: The usage limit has been reached"), true);
+    assert.equal(isProviderSkipError("Rate limit exceeded"), false);
+    assert.equal(isProviderSkipError(undefined), false);
 
     // Initial failure on openai-codex skips all 3 remaining openai-codex fallbacks directly to anthropic
     const skipped = resolveFallback(lease, "model_error", "2026-07-17T00:01:00.000Z", {

@@ -17,7 +17,7 @@ import {
   recordCircuitSuccess,
 } from "./core/circuit-breaker.ts";
 import type { CircuitStore, CircuitTransition, CircuitUpdate } from "./core/circuit-breaker.ts";
-import { isProviderQuotaExhaustionError, resolveFallback } from "./core/fallback.ts";
+import { isProviderSkipError, resolveFallback } from "./core/fallback.ts";
 import type { FailureKind } from "./core/fallback.ts";
 import {
   changeEffortWithinLease,
@@ -444,6 +444,8 @@ type RouterExtensionOptions = {
   now?: () => number;
   /** Circuit breaker state file; defaults to `PI_ROUTER_CIRCUIT_STATE_PATH`, then the agent directory. */
   circuitStatePath?: string;
+  /** Unwritten circuit observations kept while the state file is unavailable; tests lower it. */
+  circuitBacklogLimit?: number;
 };
 
 export function supportsRouterPiVersion(version: string): boolean {
@@ -469,7 +471,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   type CircuitMutation = (store: CircuitStore) => CircuitUpdate;
   type PendingCircuitMutation = { apply: CircuitMutation; reported: CircuitTransition[] };
   // Refreshes and observations share a queue so a delayed disk read cannot replace a newer view.
-  const pendingCircuitLimit = 1024;
+  const pendingCircuitLimit = options.circuitBacklogLimit ?? 1024;
   let circuitWork = Promise.resolve();
   let circuits: CircuitStore = new Map();
   let pendingCircuitMutations: PendingCircuitMutation[] = [];
@@ -541,6 +543,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   /** HTTP status observed within the current assistant turn. */
   let lastProviderStatus: number | undefined;
   let circuitDeniedStart = false;
+  /**
+   * Set when the latest assistant response was an availability failure. Pi's built-in retry continues
+   * the agent without `before_agent_start`, so its next `agent_start` re-checks the circuit.
+   */
+  let availabilityFailureAwaitingRetry = false;
   let attemptStartedAt = 0;
   let attemptTurns = 0;
   let attemptToolCalls = 0;
@@ -909,7 +916,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     return work;
   }
 
-  async function persistCircuitMutation(apply: CircuitMutation, current: () => boolean): Promise<CircuitTransition[]> {
+  async function persistCircuitMutation(
+    apply: CircuitMutation,
+    current: () => boolean,
+    options: { bufferUnchanged: boolean } = { bufferUnchanged: true },
+  ): Promise<CircuitTransition[]> {
     if (!current()) return [];
     const mutations = [...pendingCircuitMutations, { apply, reported: [] }];
     try {
@@ -938,6 +949,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       // Retain unwritten observations, never copies of previously persisted records. Bound the
       // backlog if breaker storage remains unavailable for a long-running session.
       const update = apply(circuits);
+      // A cooldown advance that changed nothing locally carries no observation; buffering it would
+      // only push real outcomes out of the bounded backlog.
+      if (!options.bufferUnchanged && update.store === circuits && !update.transitions.length) return [];
       circuits = update.store;
       pendingCircuitMutations = [...pendingCircuitMutations, { apply, reported: update.transitions }].slice(
         -pendingCircuitLimit,
@@ -964,7 +978,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       if (!current()) return [];
       const now = clock();
       if (!pendingCircuitMutations.length && !advanceCircuits(circuits, now).transitions.length) return [];
-      return persistCircuitMutation((store) => advanceCircuits(store, now), current);
+      return persistCircuitMutation((store) => advanceCircuits(store, now), current, { bufferUnchanged: false });
     });
     if (generation !== sessionGeneration) return;
     for (const transition of transitions) await recordCircuitTransition(ctx, transition);
@@ -3375,6 +3389,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
 
   pi.on("before_agent_start", async (event, ctx) => {
     circuitDeniedStart = false;
+    availabilityFailureAwaitingRetry = false;
     // Custom runs do not create new user intent. They still need the complete tuple's
     // prompt, including a correction deferred from the previous run.
     if (event.messageType === "custom") {
@@ -3536,7 +3551,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     );
   });
 
-  pi.on("agent_start", () => {
+  pi.on("agent_start", (_event, ctx) => {
     // Run-phase bookkeeping tracks Pi itself, so it stays accurate while off for use after re-enable.
     agentRunPhase = "active";
     runEndEpoch = undefined;
@@ -3553,6 +3568,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     deterministicCheckCalls.clear();
     deterministicCheckResults.clear();
     potentiallyMutatingCalls.clear();
+    if (availabilityFailureAwaitingRetry) {
+      availabilityFailureAwaitingRetry = false;
+      // A retry that would dispatch to an open circuit stops here. A fallback already applied by
+      // agent_end, shadow mode, and manual overrides pass through, as at before_agent_start.
+      stopOpenCircuitStart(ctx);
+    }
   });
 
   pi.on("turn_start", () => {
@@ -3674,9 +3695,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
             (status === undefined ? undefined : classifyAvailabilitySignal({ status })));
       if (!signal) return;
       lastProviderFailure = "availability";
+      availabilityFailureAwaitingRetry = true;
       apply = (store) => recordCircuitFailure(store, { provider, modelId, signal, now });
     } else if (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse") {
       lastProviderFailure = undefined;
+      availabilityFailureAwaitingRetry = false;
       apply = (store) => recordCircuitSuccess(store, { provider, modelId, now });
     } else {
       return;
@@ -3836,7 +3859,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       attemptDisposition = "failed";
       const failure = lastProviderFailure ?? "model_error";
       lastProviderFailure = undefined;
-      const skipProvider = isProviderQuotaExhaustionError(last?.errorMessage) ? attemptedProvider : undefined;
+      const skipProvider = isProviderSkipError(last?.errorMessage) ? attemptedProvider : undefined;
       await transitionFallback(ctx, failure, true, skipProvider ? { skipProvider } : undefined);
     } else if (deterministicVerificationFailed || planValidationMissing) {
       attemptDisposition = "failed";
@@ -4002,6 +4025,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         return;
       }
       if (command === "scope") {
+        // Read the shared breaker state (without writing it) so the report matches the next route.
+        await enqueueCircuitWork(refreshCircuits);
         const registry = buildRegistrySnapshot(ctx, scope, circuitView());
         const diagnostics = buildScopeDiagnostics({
           patterns: scope.patterns,
