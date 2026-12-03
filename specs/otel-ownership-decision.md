@@ -43,9 +43,10 @@ reason.
 | Semconv drift          | Registry spellings for `cache_read`, `cache_creation`, `reasoning`; pre-1.44 spellings dropped, not dual-written | Constants asserted equal to the registry package's own exports                                                         |
 | No CI                  | `otel-extension` job runs typecheck, the full test suite, and the audit gate                                     | `.github/workflows/check.yml`                                                                                          |
 
-Two deviations are intentional and documented in `extensions/otel/README.md`: `gen_ai.usage.cache_write_input_tokens`
-keeps its spelling because the registry has no cache-write attribute, and `gen_ai.system` is retained because the
-registry still defines it — the concern that it had been removed does not hold.
+Two deviations are intentional and documented in `extensions/otel/README.md`: the cache-write key is our own
+`gen_ai.usage.cache_write.input_tokens`, shaped like its registry siblings, because the registry has no cache-write
+attribute; and `gen_ai.system` is retained because the registry still defines it — the concern that it had been removed
+does not hold.
 
 ## Why activation can be opted out
 
@@ -53,10 +54,6 @@ The extension uses provider-scoped trace, metric, and log pipelines, so a differ
 without disabling Pi telemetry. The managed installer now includes the fork by default; use `--without-otel` to omit it,
 or `PI_OTEL_DISABLED=1` / `otel.enabled=false` to disable export. Because the default profile captures full prompt and
 tool content to the staging collector, review the destination and capture policy before installing.
-
-The published `npm:pi-otel` package must still be removed before enabling this fork. Both extensions consume the same Pi
-lifecycle events, so provider coexistence would turn the old failure mode into duplicate spans, metrics, and logs rather
-than make two Pi instrumentations desirable.
 
 ## Adoption state
 
@@ -70,10 +67,30 @@ remaining Datadog/APM ownership boundary are maintained in
 
 ## Rollback
 
-Re-run the installer with `--without-otel` to remove the managed fork before re-adding `npm:pi-otel@0.3.0` to
-`settings.json`. The published package resumes truncating at 60 KiB and also loses scoped-provider coexistence, exporter
-delivery health, session-labelled metrics, the cost metric, and current token-key spellings. Rollback therefore restores
-basic telemetry continuity but not production-readiness parity.
+Rollback is to a pinned revision of the fork, not to the published package.
+
+- Pinned revision: `pi-buildout` commit `10fbfb1fafa06b0954436af683cefa6436b33949` on `main`, the base of the cutover
+  that removed `--with-otel`. `extensions/otel` is byte-identical there to its last change,
+  `86fae7447c5aaae93a087b9466770529d1ce4566`.
+- Procedure: check that revision out in a separate worktree and run its `scripts/install-extensions.sh`. The installer
+  replaces only the directories it manages, and it also installs the other bundled extensions at that revision.
+- To stop telemetry entirely instead, reinstall with `--without-otel` or set `PI_OTEL_DISABLED=1` /
+  `otel.enabled=false`.
+
+Re-adding `npm:pi-otel@0.3.0` is no longer a clean escape. The fork has dropped the pre-1.44 token spellings and renamed
+the cache-write key, so the published package emits a different attribute set on every LLM span:
+
+| Fork key (emitted)                         | `npm:pi-otel@0.3.0` key                    |
+| ------------------------------------------ | ------------------------------------------ |
+| `gen_ai.usage.cache_read.input_tokens`     | `gen_ai.usage.cache_read_input_tokens`     |
+| `gen_ai.usage.cache_creation.input_tokens` | `gen_ai.usage.cache_creation_input_tokens` |
+| `gen_ai.usage.cache_write.input_tokens`    | `gen_ai.usage.cache_write_input_tokens`    |
+| `gen_ai.usage.reasoning.output_tokens`     | `gen_ai.usage.reasoning_tokens`            |
+
+Queries and dashboards built on the fork's keys would read nothing after such a revert. The published package also
+restores the 60 KiB truncation and global-provider ownership, and drops exporter delivery health, session-labelled
+metrics, and the cost metric. Remaining mentions of `npm:pi-otel` in this repository are attribution or historical
+record; nothing here installs it.
 
 ## Follow-up
 

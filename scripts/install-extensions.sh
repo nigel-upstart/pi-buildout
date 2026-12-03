@@ -6,7 +6,6 @@ AGENT_DIR=${PI_AGENT_DIR:-"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"}
 EXTENSION_DIR="$AGENT_DIR/extensions"
 APPLY_SKILLS_PATCH=1
 EXTENSIONS=(clear effort markdown-backlinks router subagents otel)
-# Remove `npm:pi-otel` from settings first: two Pi lifecycle extensions would duplicate telemetry.
 # --without-otel remains available for deployments that cannot export telemetry.
 WITH_OTEL=1
 INSTALL_EXTENSIONS=1
@@ -203,7 +202,6 @@ find_global_pi_package() {
 for arg in "$@"; do
   case "$arg" in
     --skip-skill-loading-patch) APPLY_SKILLS_PATCH=0 ;;
-    --with-otel) WITH_OTEL=1 ;;
     --without-otel) WITH_OTEL=0 ;;
     --skip-extensions) INSTALL_EXTENSIONS=0 ;;
     -h | --help)
@@ -214,7 +212,6 @@ for arg in "$@"; do
         printf 'Usage: %s [--skip-skill-loading-patch] [--without-otel] [--skip-extensions]\n' "$(basename "$0")"
         printf '  --without-otel     omit the bundled OpenTelemetry extension.\n'
         printf '  --skip-extensions  apply only the /skills patch.\n'
-        printf '  Remove npm:pi-otel from Pi settings first to avoid duplicate telemetry.\n'
       fi
       exit 0
       ;;

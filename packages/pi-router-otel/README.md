@@ -7,8 +7,7 @@ extensions are separate à-la-carte packages. It does **not** apply the separate
 OTel is **on by default** and exports traces, metrics, and logs to `https://corp-otel-staging-1.upstart.com` using
 `http/protobuf`, GenAI span names, `pi-coding-agent` as the service, and **full prompt/tool content capture**. Review
 this before installation. Set `PI_OTEL_DISABLED=1` (or `otel.enabled=false` in Pi settings) to disable export, or
-override individual OTel settings. If `npm:pi-otel` is installed separately, remove it first to avoid duplicate
-instrumentation.
+override individual OTel settings.
 
 **Unreleased behavior change:** the next release after `0.1.1-alpha.9` removes the OTel `spanNaming: "legacy"` mode
 ([#45](https://github.com/nigel-upstart/pi-buildout/issues/45)). Spans always use the GenAI names, and the

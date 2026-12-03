@@ -110,18 +110,16 @@ then the same queries must show the expected indexed set and Pi span resources.
 ## Rollout and rollback
 
 1. Run the OTel package typecheck, tests, and production-dependency audit.
-2. Install with `scripts/install-extensions.sh` (OTel is included by default); remove published Pi telemetry packages to
-   avoid duplicate Pi lifecycle instrumentation.
+2. Install with `scripts/install-extensions.sh` (OTel is included by default).
 3. Confirm managed settings resolve full capture, GenAI names, all intended signals, and the expected remote endpoint.
 4. Launch through each supported path, complete a prompt/tool interaction, and require `/otel status` to show endpoint
    reachability plus an accepted delivery for every enabled signal.
 5. Verify metric dimensions/cost and APM trace ingestion in Datadog with the read-only commands above.
 6. Apply the reviewed Datadog indexing policy and confirm metric series are not split by `service.instance.id`.
 
-Rollback at the managed-install layer: reinstall with `--without-otel` to remove the owned extension directory, then
-restore the published package only if telemetry continuity is required. The published package reintroduces its 60 KiB
-cap, global-provider ownership, stale dependency train, old token keys, and reachability-only status; those are known
-rollback degradations, not silent equivalence.
+Rollback is to a pinned revision of the vendored fork, not to the published package; see
+[`otel-ownership-decision.md`](otel-ownership-decision.md#rollback). Reinstalling with `--without-otel` removes the
+owned extension directory when telemetry must stop entirely.
 
 ## Production-readiness issue disposition
 
