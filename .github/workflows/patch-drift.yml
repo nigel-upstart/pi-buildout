@@ -53,9 +53,9 @@ jobs:
       # one the development dependencies pin.
       - name: Regenerate every version's patch and compare against the committed artifacts
         run: npm run patches:check
-      - name: Verify Pi 1.6.0 and 1.7.0 catalog, activation, CLI, and bundled entrypoints
+      - name: Verify Pi 1.6.0, 1.7.0, and 1.8.0 catalog, activation, CLI, and bundled entrypoints
         run: |
-          for version in 1.6.0 1.7.0; do
+          for version in 1.6.0 1.7.0 1.8.0; do
             prefix="$RUNNER_TEMP/pi-skills-test-$version"
             npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
               --registry=https://registry.npmjs.org/ "@earendil-works/pi-coding-agent@$version"
