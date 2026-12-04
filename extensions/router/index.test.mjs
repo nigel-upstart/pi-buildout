@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { promisify } from "node:util";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { registerSignaling } from "../subagents/signaling.ts";
@@ -6777,6 +6779,62 @@ describe("routerExtension", () => {
         });
         assert.notDeepEqual(still.decision.data.selection, winner);
       });
+
+      for (const writer of ["a local endpoint", "an external provider"]) {
+        it(`preserves ${writer} trip made while a background probe is pending`, async () => {
+          const endpoint = openEndpoint("openai-codex", "gpt-6-sol");
+          const path = await circuitFile([endpoint]);
+          let now = T0 + 60_000;
+          const transport = deferred();
+          const harness = probeHarness(() => transport.promise);
+          const { result } = await probedRoute({
+            path,
+            now: () => now,
+            sessionId: `probe-trip-${writer}`,
+            probe: harness.probe,
+          });
+          await waitForReview(() => harness.calls.length === 1);
+          const claimed = (await readCircuitFile(path))[0];
+          assert.equal(claimed.probeLeaseUntil, now + 30_000);
+
+          now += 1_000;
+          if (writer === "a local endpoint") {
+            await result.commands.get("route").handler("circuits trip openai-codex/gpt-6-sol 5", result.ctx);
+          } else {
+            // A separate writer changes shared state without refreshing this router's cache.
+            await promisify(execFile)(process.execPath, [
+              "--input-type=module",
+              "--eval",
+              `
+                import { mutateCircuitStore } from ${JSON.stringify(new URL("./pi-state.ts", import.meta.url).href)};
+                import { tripCircuit } from ${JSON.stringify(new URL("./core/circuit-breaker.ts", import.meta.url).href)};
+                const [path, provider, now] = process.argv.slice(1);
+                await mutateCircuitStore(path, (store) => tripCircuit(store, { provider }, Number(now), 300_000));
+              `,
+              path,
+              endpoint.provider,
+              String(now),
+            ]);
+          }
+          const tripped = await readCircuitFile(path);
+          assert.equal(tripped.find(({ state }) => state === "open").openedUntil, now + 300_000);
+          if (writer === "an external provider") {
+            assert.deepEqual(
+              tripped.find(({ scope }) => scope === "endpoint"),
+              claimed,
+            );
+          }
+
+          now += 1_000;
+          transport.resolve({ stopReason: "stop" });
+          assert.equal((await harness.settled).result.kind, "healthy");
+          assert.deepEqual(await readCircuitFile(path), tripped);
+          assert.equal(
+            result.events.some(({ kind, data }) => kind === "circuit_transition" && data.cause === "probe"),
+            false,
+          );
+        });
+      }
 
       it("sends no probe traffic in shadow mode and keeps passive half-open admission there", async () => {
         const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "probe-shadow-base" });

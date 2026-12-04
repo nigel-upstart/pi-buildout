@@ -27,6 +27,7 @@ import type {
   CircuitTarget,
   CircuitTransition,
   CircuitUpdate,
+  HealthProbeClaim,
 } from "./core/circuit-breaker.ts";
 import { DEFAULT_HEALTH_PROBE_CONFIG, selectHealthProbeTargets } from "./core/health-probe.ts";
 import type { HealthProbeConfig } from "./core/health-probe.ts";
@@ -1127,15 +1128,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     // Local de-duplication is per provider, matching the sweep's one-probe-per-provider bound.
     if (trigger === "background") inFlight.add(provider);
     try {
-      const claim: { expiresAt?: number } = {};
+      const probe: { claim?: HealthProbeClaim } = {};
       if (trigger === "background") {
+        const leaseId = randomUUID();
         const transitions = await enqueueCircuitWork(() =>
           persistCircuitMutation(
             (store) => {
               const now = clock();
               if (!circuitVerdict(store, provider, modelId, now).usable) return { store, transitions: [] };
-              const update = claimHealthProbe(store, circuit, now, healthProbeConfig.leaseMs);
-              if (update.claimed) claim.expiresAt = update.leaseUntil;
+              const update = claimHealthProbe(store, circuit, now, healthProbeConfig.leaseMs, { modelId, leaseId });
+              if (update.claimed) probe.claim = update.claim;
               return update;
             },
             current,
@@ -1143,15 +1145,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
           ),
         );
         await recordCircuitTransitions(ctx, transitions, current);
-        if (!current() || claim.expiresAt === undefined) return undefined;
+        if (!current() || probe.claim === undefined) return undefined;
       }
+      const { claim } = probe;
       const result = await runHealthProbe({
         modelRegistry: ctx.modelRegistry,
         provider,
         modelId,
         cancel,
         config: healthProbeConfig,
-        ...(claim.expiresAt === undefined ? {} : { leaseExpiresAt: claim.expiresAt }),
+        ...(claim === undefined ? {} : { leaseExpiresAt: claim.expiresAt }),
         ...(options.healthProbeComplete ? { complete: options.healthProbeComplete } : {}),
         now: clock,
       });
@@ -1164,7 +1167,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         const signal = result.signal;
         apply = (store) => recordCircuitFailure(store, { provider, modelId, signal, now, cause: "probe" });
       }
-      const transitions = apply ? await enqueueCircuitWork(() => persistCircuitMutation(apply, current)) : [];
+      const transitions = apply
+        ? await enqueueCircuitWork(() => {
+            if (!claim) return persistCircuitMutation(apply, current);
+            return persistCircuitMutation(
+              (store) => (claim.matches(store, clock()) ? apply(store) : { store, transitions: [] }),
+              current,
+              { requireCommit: true },
+            );
+          })
+        : [];
       if (!current()) return undefined;
       // Probe telemetry is bounded identity, outcome, and timing only; no provider text is kept.
       await record(

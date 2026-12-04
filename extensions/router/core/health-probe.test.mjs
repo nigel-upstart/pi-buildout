@@ -171,7 +171,10 @@ describe("probe target selection", () => {
       T0 - MINUTE,
       MINUTE,
     ).store;
-    store = claimHealthProbe(store, { provider: "anthropic", modelId: "claude-opus-5-5" }, T0, 30_000).store;
+    store = claimHealthProbe(store, { provider: "anthropic", modelId: "claude-opus-5-5" }, T0, 30_000, {
+      modelId: "claude-opus-5-5",
+      leaseId: "anthropic-probe",
+    }).store;
     assert.deepEqual(selectHealthProbeTargets(halfOpenCircuits(store, T0), scoped, store, T0 + 1, 1), []);
   });
 

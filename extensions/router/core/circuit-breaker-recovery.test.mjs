@@ -18,6 +18,7 @@ const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
 const MINUTE = 60_000;
 const endpoint = { provider: "openai-codex", modelId: "gpt-6-sol" };
 const PROBE = { mode: "probe", graceMs: 2 * MINUTE };
+const probe = { modelId: endpoint.modelId, leaseId: "first-probe" };
 
 /** An endpoint circuit opened at T0 with a one-minute cooldown. */
 function openedEndpoint() {
@@ -57,7 +58,7 @@ describe("probe-gated half-open admission", () => {
   it("re-admits only after a probe success closes the circuit and its provider", () => {
     const store = openedEndpoint();
     const now = T0 + MINUTE + 1_000;
-    const claim = claimHealthProbe(store, endpoint, now, 30_000);
+    const claim = claimHealthProbe(store, endpoint, now, 30_000, probe);
     assert.equal(claim.claimed, true);
     assert.deepEqual(
       claim.transitions.map(({ from, to, cause }) => [from, to, cause]),
@@ -80,7 +81,7 @@ describe("probe-gated half-open admission", () => {
   it("re-opens with a doubled cooldown when the probe fails, dropping the lease", () => {
     const store = openedEndpoint();
     const now = T0 + MINUTE + 1_000;
-    const claimed = claimHealthProbe(store, endpoint, now, 30_000).store;
+    const claimed = claimHealthProbe(store, endpoint, now, 30_000, probe).store;
     const failed = recordCircuitFailure(claimed, { ...endpoint, signal: "timeout", now: now + 10_000, cause: "probe" });
     assert.deepEqual(
       failed.transitions.map(({ from, to, cause, tripCount, openedUntil }) => [
@@ -102,23 +103,35 @@ describe("health probe lease", () => {
   it("lets exactly one claimant probe a half-open circuit until its lease expires", () => {
     const store = openedEndpoint();
     const now = T0 + MINUTE;
-    assert.equal(claimHealthProbe(store, endpoint, now - 1, 30_000).claimed, false, "still open");
-    const first = claimHealthProbe(store, endpoint, now, 30_000);
+    assert.equal(claimHealthProbe(store, endpoint, now - 1, 30_000, probe).claimed, false, "still open");
+    const first = claimHealthProbe(store, endpoint, now, 30_000, probe);
     assert.equal(first.claimed, true);
-    assert.equal(claimHealthProbe(first.store, endpoint, now + 29_999, 30_000).claimed, false, "lease held");
+    const nextProbe = { ...probe, leaseId: "second-probe" };
+    assert.equal(claimHealthProbe(first.store, endpoint, now + 29_999, 30_000, nextProbe).claimed, false, "lease held");
     // A crashed or cancelled prober never releases; expiry frees the circuit for the next sweep.
-    assert.equal(claimHealthProbe(first.store, endpoint, now + 30_000, 30_000).claimed, true);
+    assert.equal(first.claim.matches(first.store, now + 30_000), false);
+    assert.equal(claimHealthProbe(first.store, endpoint, now + 30_000, 30_000, nextProbe).claimed, true);
   });
 
   it("does not claim closed or unknown circuits, and persists the lease across processes", () => {
-    assert.equal(claimHealthProbe(new Map(), endpoint, T0, 30_000).claimed, false);
-    const claim = claimHealthProbe(openedEndpoint(), endpoint, T0 + MINUTE, 30_000);
-    const reloaded = parseCircuitStore(JSON.parse(JSON.stringify(serializeCircuitStore(claim.store))));
+    assert.equal(claimHealthProbe(new Map(), endpoint, T0, 30_000, probe).claimed, false);
+    const beforeClaim = openedEndpoint();
+    const now = T0 + MINUTE;
+    const first = claimHealthProbe(beforeClaim, endpoint, now, 30_000, probe);
+    const reloaded = parseCircuitStore(JSON.parse(JSON.stringify(serializeCircuitStore(first.store))));
     assert.equal(
       reloaded.get(`endpoint:${endpoint.provider}/${endpoint.modelId}`).probeLeaseUntil,
       T0 + MINUTE + 30_000,
     );
-    assert.equal(claimHealthProbe(reloaded, endpoint, T0 + MINUTE + 1, 30_000).claimed, false);
+    assert.equal(first.claim.matches(reloaded, now + 1), true);
+    const nextProbe = { ...probe, leaseId: "second-probe" };
+    assert.equal(claimHealthProbe(reloaded, endpoint, now + 1, 30_000, nextProbe).claimed, false);
+    const replacement = claimHealthProbe(beforeClaim, endpoint, now, 30_000, nextProbe);
+    assert.equal(
+      first.claim.matches(replacement.store, now + 1),
+      false,
+      "the same expiry does not establish ownership",
+    );
   });
 
   it("drops a malformed or closed-record lease when parsing", () => {
@@ -208,7 +221,7 @@ describe("operator circuit controls", () => {
   it("inspects effective state with providers listed before their endpoints", () => {
     let store = openedEndpoint();
     store = tripCircuit(store, { provider: "openai-codex" }, T0, 10 * MINUTE).store;
-    store = claimHealthProbe(store, endpoint, T0 + MINUTE, 30_000).store;
+    store = claimHealthProbe(store, endpoint, T0 + MINUTE, 30_000, probe).store;
     assert.deepEqual(inspectCircuits(store, T0 + MINUTE), [
       {
         scope: "provider",

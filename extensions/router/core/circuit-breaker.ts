@@ -16,6 +16,7 @@
  * or a synthetic health probe (`health-probe.ts`, nigel-upstart/pi-buildout#54) that one process
  * claims through a bounded probe lease. Operators can also reset or trip a circuit by hand.
  */
+import { isDeepStrictEqual } from "node:util";
 import { isProviderQuotaExhaustionError } from "./fallback.ts";
 
 type CircuitState = "closed" | "open" | "half_open";
@@ -70,6 +71,8 @@ export type CircuitRecord = {
    * processes do not probe it meanwhile; an expired lease (a crashed or cancelled prober) is free.
    */
   probeLeaseUntil?: number;
+  /** Distinguishes claims even when two leases have the same expiry. */
+  probeLeaseId?: string;
 };
 
 export type CircuitStore = ReadonlyMap<string, CircuitRecord>;
@@ -365,6 +368,10 @@ export type CircuitAdmission = { mode: "passive" } | { mode: "probe"; graceMs: n
 
 const PASSIVE_ADMISSION: CircuitAdmission = Object.freeze({ mode: "passive" });
 
+function circuitsForEndpoint(store: CircuitStore, provider: string, modelId: string) {
+  return [store.get(providerKey(provider)), store.get(endpointKey(provider, modelId))];
+}
+
 /** Whether router selection may use an endpoint. A provider circuit covers every endpoint it serves. */
 export function circuitVerdict(
   store: CircuitStore,
@@ -374,7 +381,7 @@ export function circuitVerdict(
   admission: CircuitAdmission = PASSIVE_ADMISSION,
 ): CircuitVerdict {
   let halfOpen = false;
-  for (const record of [store.get(providerKey(provider)), store.get(endpointKey(provider, modelId))]) {
+  for (const record of circuitsForEndpoint(store, provider, modelId)) {
     if (!record) continue;
     const state = effectiveState(record, now);
     if (state === "open") {
@@ -410,6 +417,11 @@ function matchesTarget(record: CircuitRecord, target: CircuitTarget | "all"): bo
   return target.modelId === undefined || (record.scope === "endpoint" && record.modelId === target.modelId);
 }
 
+export type HealthProbeClaim = {
+  expiresAt: number;
+  matches(store: CircuitStore, now: number): boolean;
+};
+
 /**
  * Claims the health probe of one effectively half-open circuit for `leaseMs`. Only one process
  * probes a circuit at a time; an unexpired lease held by anyone, or a circuit that is not half-open,
@@ -420,16 +432,31 @@ export function claimHealthProbe(
   target: CircuitTarget,
   now: number,
   leaseMs: number,
-): CircuitUpdate & ({ claimed: true; leaseUntil: number } | { claimed: false }) {
+  probe: { modelId: string; leaseId: string },
+): CircuitUpdate & ({ claimed: true; claim: HealthProbeClaim } | { claimed: false }) {
   const advanced = advanceCircuits(store, now);
   const key = targetKey(target);
   const record = advanced.store.get(key);
   if (!record || effectiveState(record, now) !== "half_open") return { ...advanced, claimed: false };
   if (record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil) return { ...advanced, claimed: false };
-  const leaseUntil = now + Math.max(1, leaseMs);
+  const expiresAt = now + Math.max(1, leaseMs);
   const next = new Map(advanced.store);
-  next.set(key, { ...record, probeLeaseUntil: leaseUntil });
-  return { store: next, transitions: advanced.transitions, claimed: true, leaseUntil };
+  next.set(key, { ...record, probeLeaseUntil: expiresAt, probeLeaseId: probe.leaseId });
+  const { provider } = target;
+  const { modelId } = probe;
+  const claimedRecords = circuitsForEndpoint(next, provider, modelId);
+  return {
+    store: next,
+    transitions: advanced.transitions,
+    claimed: true,
+    claim: {
+      expiresAt,
+      // Probe outcomes can update either circuit. Compare both records, including the lease ID,
+      // under the result transaction's lock.
+      matches: (latest, checkedAt) =>
+        checkedAt < expiresAt && isDeepStrictEqual(circuitsForEndpoint(latest, provider, modelId), claimedRecords),
+    },
+  };
 }
 
 /**
@@ -624,6 +651,7 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
   const lastSignal = CIRCUIT_FAILURE_SIGNALS.find((signal) => signal === raw.lastSignal);
   // Older writers omit these optional fields; an invalid value is dropped rather than the record.
   const keepsCooldown = (state === "open" || state === "half_open") && isEpochMs(raw.openedUntil);
+  const keepsLease = state !== "closed" && isEpochMs(raw.probeLeaseUntil);
   return {
     scope,
     provider: raw.provider,
@@ -635,7 +663,8 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
     updatedAt: raw.updatedAt,
     ...(isEpochMs(raw.lastSuccessAt) ? { lastSuccessAt: raw.lastSuccessAt } : {}),
     ...(lastSignal ? { lastSignal } : {}),
-    ...(keepsCooldown && isEpochMs(raw.probeLeaseUntil) ? { probeLeaseUntil: raw.probeLeaseUntil } : {}),
+    ...(keepsLease ? { probeLeaseUntil: raw.probeLeaseUntil as number } : {}),
+    ...(keepsLease && typeof raw.probeLeaseId === "string" ? { probeLeaseId: raw.probeLeaseId } : {}),
   };
 }
 
