@@ -876,6 +876,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     telemetryHealthy = false;
     if (leaseOwner.state.mode === "active") {
       leaseOwner.send({ type: "MODE", mode: "shadow" });
+      cancelHealthProbesForMode("shadow");
       syncRouterTools();
       persistState();
       updateStatus(ctx);
@@ -1067,14 +1068,20 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     );
   }
 
-  // Probes are cancelled together on router off or session shutdown. Their leases simply expire.
-  let healthProbeCancel = new AbortController();
+  // Background probes run only in active mode. Explicit probes also work in shadow mode.
+  let backgroundProbeCancel = new AbortController();
+  let operatorProbeCancel = new AbortController();
   let healthProbesInFlight = new Set<string>();
 
-  function cancelHealthProbes(): void {
-    healthProbeCancel.abort();
-    healthProbeCancel = new AbortController();
+  function cancelHealthProbesForMode(mode: RouterMode): void {
+    if (mode === "active") return;
+    backgroundProbeCancel.abort();
+    backgroundProbeCancel = new AbortController();
     healthProbesInFlight = new Set();
+    if (mode === "off") {
+      operatorProbeCancel.abort();
+      operatorProbeCancel = new AbortController();
+    }
   }
 
   /**
@@ -1113,7 +1120,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     trigger: "background" | "operator",
   ): Promise<HealthProbeResult | undefined> {
     const generation = sessionGeneration;
-    const cancel = healthProbeCancel.signal;
+    const cancel = (trigger === "background" ? backgroundProbeCancel : operatorProbeCancel).signal;
     const current = () => generation === sessionGeneration && !cancel.aborted;
     const inFlight = healthProbesInFlight;
     const provider = circuit.provider;
@@ -3098,7 +3105,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
 
   pi.on("session_shutdown", async (event, ctx) => {
     sessionGeneration++;
-    cancelHealthProbes();
+    cancelHealthProbesForMode("off");
     // Session replacement retains this extension instance; drop its context and session-local discovery evidence.
     discoveryOwner = undefined;
     discovery.reset();
@@ -3159,6 +3166,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       // the mode itself changed meanwhile: an explicit change or a telemetry fallback wins.
       if (leaseOwner.state.mode === modeAtStartup && proposed.mode !== modeAtStartup) {
         leaseOwner.send({ type: "MODE", mode: proposed.mode });
+        cancelHealthProbesForMode(leaseOwner.state.mode);
         persistState();
       }
       syncRouterTools();
@@ -3182,6 +3190,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       // unchanged default on every launch would add history without adding information.
       persistState();
     }
+    cancelHealthProbesForMode(leaseOwner.state.mode);
     const repository = await readRepositoryMetadata(pi, ctx.cwd);
     lastUpstream = repository.upstream;
     syncRouterTools();
@@ -4273,12 +4282,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
           );
         }
         leaseOwner.send({ type: "MODE", mode: command });
+        cancelHealthProbesForMode(command);
         if (command === "off" && leaseOwner.state.active) invalidateLease("router off");
         // Advertise the new mode's tools before the first await below: an in-flight request must not see tools the
         // off-mode bypass and execute guards now refuse, nor miss ones re-enabling makes valid.
         syncRouterTools();
         if (command === "off") {
-          cancelHealthProbes();
           // Off is an immediate adapter bypass, not merely a promise to skip the next classification.
           // Discard turn-local routing work and hide lease-only tools so neither a pending decision nor
           // a persisted safety lifecycle can affect ordinary Pi behavior while the router is dormant.

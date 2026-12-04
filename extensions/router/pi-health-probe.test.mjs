@@ -102,6 +102,38 @@ describe("runHealthProbe", () => {
     assert.equal(result.remoteState, "not_sent");
   });
 
+  for (const interruption of ["deadline", "cancellation"]) {
+    it(`settles on ${interruption} while credentials are pending and never dispatches afterward`, async () => {
+      const auth = Promise.withResolvers();
+      const cancel = new AbortController();
+      let requests = 0;
+      const pending = runHealthProbe({
+        modelRegistry: { ...registry(), getApiKeyAndHeaders: () => auth.promise },
+        provider: model.provider,
+        modelId: model.id,
+        cancel: cancel.signal,
+        config: { ...DEFAULT_HEALTH_PROBE_CONFIG, deadlineMs: 20 },
+        complete: async () => {
+          requests++;
+          return answered();
+        },
+      });
+      if (interruption === "cancellation") cancel.abort();
+      let timer;
+      const watchdog = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 500);
+      });
+      const result = await Promise.race([pending, watchdog]);
+      clearTimeout(timer);
+      auth.resolve({ ok: true });
+      await pending;
+      assert.equal(result?.kind, "inconclusive");
+      assert.equal(result?.reason, interruption === "deadline" ? "unavailable" : "cancelled");
+      assert.equal(result?.remoteState, "not_sent");
+      assert.equal(requests, 0);
+    });
+  }
+
   it("produces no health evidence when the caller cancels, and never reports remote cancellation", async () => {
     const calls = [];
     const cancel = new AbortController();

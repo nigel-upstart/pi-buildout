@@ -6862,6 +6862,54 @@ describe("routerExtension", () => {
         assert.equal((await readCircuitFile(path))[0].state, "closed");
       });
 
+      it("cancels a queued background probe in shadow mode and preserves an explicit probe", async () => {
+        const path = await circuitFile([{ ...openEndpoint("openai-codex", "gpt-6-sol"), state: "half_open" }]);
+        const lock = `${path}.lock`;
+        const sweeping = deferred();
+        const transport = deferred();
+        const harness = probeHarness(() => transport.promise);
+        const { result } = await probedRoute({
+          path,
+          now: () => T0 + 60_000,
+          sessionId: "probe-switch-to-shadow",
+          probe: harness.probe,
+          prepareTurn: false,
+          telemetry: ({ events }) => ({
+            append: async (event) => {
+              events.push(event);
+              if (event.kind === "boundary") sweeping.resolve();
+            },
+            read: async () => [],
+          }),
+        });
+        const route = (args) => result.commands.get("route").handler(args, result.ctx);
+        const explicit = route("circuits probe anthropic/claude-opus-5-5");
+        await waitForReview(() => harness.calls.length === 1);
+        await mkdir(lock);
+        const turn = startTask(result);
+        try {
+          await sweeping.promise;
+          await route("shadow");
+        } finally {
+          await rm(lock, { recursive: true, force: true });
+        }
+        try {
+          await turn;
+          // Wait for the old sweep's claim to leave the circuit queue.
+          await route("circuits");
+          assert.equal(harness.calls.length, 1);
+          assert.equal(harness.calls[0].options.signal.aborted, false);
+          assert.equal((await readCircuitFile(path))[0].probeLeaseUntil, undefined);
+        } finally {
+          transport.resolve({ stopReason: "stop" });
+          await explicit;
+        }
+        assert.deepEqual(
+          result.events.filter(({ kind }) => kind === "health_probe").map(({ data }) => data.trigger),
+          ["operator"],
+        );
+      });
+
       it("stops reading the old session context when a probe telemetry append settles after shutdown", async () => {
         const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
         const appending = deferred();
