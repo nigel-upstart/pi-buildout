@@ -372,10 +372,12 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   probe through a 30-second lease in the shared state file, so concurrent pi processes do not probe the same circuit. A
   provider circuit is probed on one of its scoped endpoints whose own circuit is not open. A probe is a single constant
   request (`Health check. Reply with exactly: OK`, 16 output tokens): it carries no system prompt, tools, repository or
-  conversation content, session identifier, metadata, prompt caching, or continuation state. Any answered request closes
-  the circuit and its provider, an availability failure re-opens it with the next backoff, and a request problem (any
-  other 4xx) or a probe cancelled by session shutdown is no evidence. Each probe is recorded as a `health_probe`
-  telemetry event with outcome, signal, remote state, and latency only; provider text is never kept.
+  conversation content, session identifier, metadata, prompt caching, or continuation state. The router skips dispatch
+  when it cannot verify the cap in the adapter's payload, including Responses endpoints that omit the cap for ChatGPT
+  sign-in or model compatibility. A completed generation closes the circuit and its provider, an availability failure
+  re-opens it with the next backoff, and other request problems or cancellation supply no availability evidence. Each
+  probe is recorded as a `health_probe` event with outcome, signal, remote state, and latency. A failed probe reports
+  `answered` only when the adapter observed an HTTP response, and provider text is never kept.
 - **Deadlines and cancellation.** A probe has one 10-second router deadline. Pi `1.6.0` adapters interpret `timeoutMs`
   differently (per attempt for Anthropic and OpenAI SDK clients, stream idle for Codex, response headers for Mistral,
   ignored by Bedrock and Google), and some retry internally, so a probe passes the router deadline as `timeoutMs`, sets

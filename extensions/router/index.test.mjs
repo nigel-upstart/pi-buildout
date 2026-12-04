@@ -6637,7 +6637,9 @@ describe("routerExtension", () => {
         const result = await runAdapterTurn({
           classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
           classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
-          models: standardRoutingModels(),
+          models: standardRoutingModels().map((model) =>
+            model.provider === "anthropic" ? { ...model, api: "anthropic-messages" } : model,
+          ),
           mode,
           prompt: PROMPT,
           sessionId,
@@ -6649,6 +6651,30 @@ describe("routerExtension", () => {
         });
         return { result, decision: result.events.findLast(({ kind }) => kind === "route_decision") };
       }
+
+      it("blocks dispatch when every candidate is awaiting a probe, then admits after grace", async () => {
+        const models = standardRoutingModels();
+        const records = models.map(({ provider, id }) => openEndpoint(provider, id));
+        for (const [phase, now, expectedAborts] of [
+          ["awaiting", T0 + 60_000, 1],
+          ["grace-expired", T0 + 180_000, 0],
+        ]) {
+          const path = await circuitFile(records);
+          const harness = probeHarness(async () => ({ stopReason: "error", errorMessage: "Invalid request" }));
+          const { result } = await probedRoute({
+            path,
+            now: () => now,
+            sessionId: `all-held-${phase}`,
+            probe: harness.probe,
+          });
+          await harness.settled;
+          assert.equal(result.abortCount, expectedAborts, phase);
+          assert.equal(
+            result.notifications.some(({ message }) => message.includes("circuit half-open awaiting health probe")),
+            expectedAborts === 1,
+          );
+        }
+      });
 
       it("holds a half-open endpoint for a synthetic probe and re-admits it only after the probe succeeds", async () => {
         const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "probe-baseline" });

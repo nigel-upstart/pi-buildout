@@ -261,6 +261,11 @@ signal, and that remote cancellation exists only as best-effort `cancelDeferred`
 probe calls only the public `completeSimple` API with those documented options. The adapter table, probe request,
 outcome mapping, probe lease, and operator controls are the router's own; no adapter behavior was patched or copied.
 
+The same Pi revision (`faac585884ae2c013a6b1400f3e9e77f10b34bac`) was used to inspect the output-limit fields exposed by
+the streaming adapters' `onPayload` hook. The OpenAI Responses adapter can omit `max_output_tokens` for ChatGPT sign-in
+or model compatibility, and custom sampling values can override it. The router validates the adapter-built limit before
+dispatch without overriding authentication, compatibility, or sampling behavior.
+
 No Pi code, issue prose, or documentation prose was copied or modified.
 
 ### Pi host contract canary

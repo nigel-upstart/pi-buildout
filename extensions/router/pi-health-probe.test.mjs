@@ -63,7 +63,7 @@ describe("runHealthProbe", () => {
     assert.equal(options.cacheRetention, "none");
     assert.equal(options.disableContinuation, true);
     assert.equal(options.apiKey, "synthetic-test-key");
-    for (const field of ["sessionId", "metadata", "telemetry", "onPayload"]) assert.equal(field in options, false);
+    for (const field of ["sessionId", "metadata", "telemetry"]) assert.equal(field in options, false);
   });
 
   it("enforces the router deadline itself and reports a timeout with unknown remote state", async () => {
@@ -168,7 +168,84 @@ describe("runHealthProbe", () => {
         return { ...answered("error"), errorMessage: "provider said no" };
       },
     });
-    assert.deepEqual({ kind: result.kind, signal: result.signal }, { kind: "unhealthy", signal: "server_error" });
+    assert.equal(result.kind, "unhealthy");
+    assert.equal(result.signal, "server_error");
+    assert.equal(result.remoteState, "answered");
+  });
+
+  it("requires response evidence even when an adapter returns an error result", async () => {
+    for (const [status, throws] of [
+      [undefined, true],
+      [undefined, false],
+      [200, true],
+      [400, false],
+    ]) {
+      const result = await runHealthProbe({
+        modelRegistry: registry(),
+        provider: model.provider,
+        modelId: model.id,
+        complete: async (_model, _context, options) => {
+          if (status !== undefined) await options.onResponse({ status, headers: {} }, model);
+          if (throws) throw new Error("certificate has expired");
+          return { ...answered("error"), errorMessage: "response could not be read" };
+        },
+      });
+      assert.equal(result.kind, "inconclusive");
+      assert.equal(result.reason, "no_signal");
+      assert.equal(result.remoteState, status === undefined ? "unknown" : "answered");
+    }
+  });
+
+  it("only dispatches Responses payloads with the configured output ceiling", async (t) => {
+    const fetch = t.mock.method(globalThis, "fetch", () => {
+      return Response.json({ error: { message: "synthetic bad request" } }, { status: 400 });
+    });
+    const responsesModel = {
+      provider: "openai",
+      id: "test-responses",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      input: ["text"],
+      contextWindow: 100_000,
+      maxTokens: 10_000,
+    };
+    for (const { endpoint, auth, label } of [
+      {
+        endpoint: responsesModel,
+        auth: { ok: true, apiKey: "synthetic-sign-in", baseUrl: responsesModel.baseUrl },
+        label: "ChatGPT sign-in",
+      },
+      {
+        endpoint: { ...responsesModel, compat: { supportsMaxOutputTokens: false } },
+        auth: { ok: true, apiKey: "sk-test" },
+        label: "disabled output cap",
+      },
+      {
+        endpoint: { ...responsesModel, samplingParams: { max_output_tokens: 200 } },
+        auth: { ok: true, apiKey: "sk-test" },
+        label: "sampling override",
+      },
+    ]) {
+      const result = await runHealthProbe({
+        modelRegistry: { find: () => endpoint, getApiKeyAndHeaders: async () => auth },
+        provider: endpoint.provider,
+        modelId: endpoint.id,
+      });
+      assert.equal(fetch.mock.callCount(), 0, label);
+      assert.equal(result.kind, "inconclusive", label);
+      assert.equal(result.remoteState, "not_sent", label);
+    }
+    await runHealthProbe({
+      modelRegistry: {
+        find: () => responsesModel,
+        getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "sk-test" }),
+      },
+      provider: responsesModel.provider,
+      modelId: responsesModel.id,
+    });
+    assert.equal(fetch.mock.callCount(), 1);
+    const [, request] = fetch.mock.calls[0].arguments;
+    assert.equal(JSON.parse(request.body).max_output_tokens, DEFAULT_HEALTH_PROBE_CONFIG.maxTokens);
   });
 
   it("classifies a thrown transport error", async () => {
@@ -196,6 +273,7 @@ describe("runHealthProbe", () => {
     cancelled.abort();
     for (const input of [
       { modelRegistry: registry(), provider: "missing", modelId: "model", reason: "unavailable" },
+      { modelRegistry: { ...registry(), find: () => ({ ...model, api: "custom" }) }, ...model, reason: "unavailable" },
       { modelRegistry: registry({ auth: { ok: false, error: "no key" } }), ...model, reason: "unavailable" },
       { modelRegistry: registry(), ...model, cancel: cancelled.signal, reason: "cancelled" },
     ]) {

@@ -14,6 +14,28 @@ export type HealthProbeComplete = typeof completeSimple;
 
 export type HealthProbeResult = HealthProbeOutcome & { latencyMs: number };
 
+// Pi 1.6.0 exposes each built-in adapter's request through onPayload before dispatch. Check the
+// actual cap there: Responses can omit it depending on the resolved credentials or model compat.
+const OUTPUT_LIMIT_FIELDS = new Map<string, readonly string[]>([
+  ["anthropic-messages", ["max_tokens"]],
+  ["azure-openai-responses", ["max_output_tokens"]],
+  ["bedrock-converse-stream", ["inferenceConfig.maxTokens"]],
+  ["google-generative-ai", ["config.maxOutputTokens"]],
+  ["google-vertex", ["config.maxOutputTokens"]],
+  ["mistral-conversations", ["maxTokens"]],
+  ["openai-codex-responses", ["max_output_tokens"]],
+  ["openai-completions", ["max_completion_tokens", "max_tokens"]],
+  ["openai-responses", ["max_output_tokens"]],
+  ["pi-messages", ["options.maxTokens"]],
+]);
+
+function readPayloadField(payload: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((value, key) => {
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
+    return (value as Record<string, unknown>)[key];
+  }, payload);
+}
+
 /**
  * Sends one synthetic health probe to one endpoint through Pi's model registry and stored
  * credentials. It receives only the registry and the endpoint identity, never the session, the
@@ -48,6 +70,8 @@ export async function runHealthProbe(input: {
   });
   if (input.cancel?.aborted) return unsent("cancelled");
   if (!model) return unsent("unavailable");
+  const limitFields = OUTPUT_LIMIT_FIELDS.get(model.api);
+  if (!limitFields) return unsent("unavailable");
 
   const controller = new AbortController();
   let resolveInterrupted!: (value: undefined) => void;
@@ -70,7 +94,7 @@ export async function runHealthProbe(input: {
     controller.abort();
   };
   input.cancel?.addEventListener("abort", onCancel, { once: true });
-  let status: number | undefined;
+  const observed: { status?: number; payloadRejected?: true } = {};
   let dispatched = false;
   try {
     const auth = await Promise.race([input.modelRegistry.getApiKeyAndHeaders(model), interrupted]);
@@ -90,13 +114,31 @@ export async function runHealthProbe(input: {
         ...(auth.apiKey ? { apiKey: auth.apiKey } : {}),
         ...(auth.headers ? { headers: auth.headers } : {}),
         ...(auth.env ? { env: auth.env } : {}),
+        onPayload: (payload) => {
+          const limits = limitFields
+            .map((path) => readPayloadField(payload, path))
+            .filter((limit) => limit !== undefined);
+          if (
+            limits.length === 0 ||
+            limits.some(
+              (limit) =>
+                typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0 || limit > config.maxTokens,
+            )
+          ) {
+            observed.payloadRejected = true;
+            throw new Error("Health probe payload lacks a bounded output limit");
+          }
+        },
         onResponse: (providerResponse) => {
-          status = providerResponse.status;
+          observed.status = providerResponse.status;
         },
       }),
       interrupted,
     ]);
-    const responseStatus = status !== undefined && status >= 400 ? status : diagnosticHttpStatus(response?.diagnostics);
+    if (observed.payloadRejected) return unsent("unavailable");
+    const { status } = observed;
+    const responseStatus =
+      status !== undefined && status >= 400 ? status : (diagnosticHttpStatus(response?.diagnostics) ?? status);
     return {
       ...classifyHealthProbeOutcome({
         ...(response === undefined ? {} : { stopReason: response.stopReason }),
@@ -109,10 +151,12 @@ export async function runHealthProbe(input: {
     };
   } catch (error) {
     if (!dispatched) return unsent(input.cancel?.aborted ? "cancelled" : "unavailable");
+    if (observed.payloadRejected) return unsent("unavailable");
+    const { status } = observed;
     return {
       ...classifyHealthProbeOutcome({
         errorMessage: error instanceof Error ? error.message : String(error),
-        ...(status !== undefined && status >= 400 ? { status } : {}),
+        ...(status === undefined ? {} : { status }),
         deadlineExpired,
         cancelled: input.cancel?.aborted === true,
       }),

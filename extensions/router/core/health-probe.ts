@@ -157,6 +157,7 @@ export type HealthProbeOutcome =
 export function classifyHealthProbeOutcome(input: {
   stopReason?: string;
   errorMessage?: string;
+  /** HTTP status observed by the adapter, independent of its error message. */
   status?: number;
   deadlineExpired: boolean;
   cancelled: boolean;
@@ -168,12 +169,13 @@ export function classifyHealthProbeOutcome(input: {
   if (input.stopReason === "stop" || input.stopReason === "length" || input.stopReason === "toolUse") {
     return { kind: "healthy", remoteState: "answered" };
   }
+  const status = input.status;
+  const responseObserved = status !== undefined && Number.isInteger(status) && status >= 100 && status < 600;
   const signal = classifyAvailabilitySignal({
-    ...(input.status === undefined ? {} : { status: input.status }),
+    ...(responseObserved && status >= 400 ? { status } : {}),
     ...(input.errorMessage === undefined ? {} : { errorMessage: input.errorMessage }),
   });
-  // An error response is an answer from the endpoint; a transport failure or timeout may not be.
-  const remoteState: ProbeRemoteState = signal === "timeout" || signal === "transport" ? "unknown" : "answered";
+  const remoteState: ProbeRemoteState = responseObserved ? "answered" : "unknown";
   return signal === undefined
     ? { kind: "inconclusive", reason: "no_signal", remoteState }
     : { kind: "unhealthy", signal, remoteState };

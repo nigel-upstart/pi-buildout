@@ -3273,7 +3273,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   function stopOpenCircuitStart(ctx: ExtensionContext): boolean {
     const { mode, manualOverride, active } = leaseOwner.state;
     if (mode !== "active" || manualOverride || active?.manualOverride || !ctx.model) return false;
-    const verdict = circuitVerdict(circuits, ctx.model.provider, ctx.model.id, clock());
+    const verdict = circuitVerdict(circuits, ctx.model.provider, ctx.model.id, clock(), circuitAdmission());
     if (verdict.usable) return false;
     circuitDeniedStart = true;
     ctx.abort();
