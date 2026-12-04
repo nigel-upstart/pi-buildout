@@ -254,6 +254,19 @@ dependency [`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-l
 public asynchronous API to serialize circuit-state writes. The router uses its own state format, transitions, and
 recovery logic; Pi's transport and cache warming implementations are outside the router's scope.
 
+For active health recovery (nigel-upstart/pi-buildout#54), the same published `@earendil-works/pi-ai` `1.6.0` adapter
+modules (`dist/api/*.js`, `dist/utils/provider-retry.js`, and the `StreamOptions` and `ApiProvider` declarations) were
+read to record how each streaming adapter applies `timeoutMs`, `maxRetries`, `websocketConnectTimeoutMs`, and the abort
+signal, and that remote cancellation exists only as best-effort `cancelDeferred` for deferred handles. The router's
+probe calls only the public `completeSimple` API with those documented options. The adapter table, probe request,
+outcome mapping, probe lease, and operator controls are the router's own; no adapter behavior was patched or copied.
+
+The same Pi revision (`faac585884ae2c013a6b1400f3e9e77f10b34bac`) was used to inspect the output-limit fields exposed by
+the streaming adapters' `onPayload` hook. The OpenAI Responses adapter can omit `max_output_tokens` for ChatGPT sign-in
+or model compatibility. Its payload builder and `dist/api/simple-options.js` also show that model and thinking-level
+sampling maps can override request fields. The router omits both maps from the probe's model copy and validates the
+adapter-built output limit before dispatch. Authentication and compatibility handling stay with the adapter.
+
 No Pi code, issue prose, or documentation prose was copied or modified.
 
 ### Pi host contract canary

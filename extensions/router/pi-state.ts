@@ -22,7 +22,7 @@ import { ownProperty } from "./core/object-property.ts";
 import { providerWeightFor, resolveProviderWeights, ROUTER_PROVIDER_WEIGHTS_ENV } from "./core/provider-weights.ts";
 import type { ProviderWeightRejection, ResolvedProviderWeight } from "./core/provider-weights.ts";
 import { circuitVerdict, parseCircuitStore, serializeCircuitStore } from "./core/circuit-breaker.ts";
-import type { CircuitStore, CircuitUpdate } from "./core/circuit-breaker.ts";
+import type { CircuitAdmission, CircuitStore, CircuitUpdate } from "./core/circuit-breaker.ts";
 import { findEndpointHealth, isEndpointHealthRecord } from "./core/health.ts";
 import type { EndpointHealthRecord } from "./core/health.ts";
 import { canonicalVendor, isStandaloneReviewRequest } from "./core/routing.ts";
@@ -262,7 +262,7 @@ export function restoreLeaseState(entries: readonly unknown[], defaultMode: Leas
 export function buildRegistrySnapshot(
   ctx: ExtensionContext,
   scope: RouterScope = EMPTY_SCOPE,
-  circuits?: { store: CircuitStore; now: number },
+  circuits?: { store: CircuitStore; now: number; admission?: CircuitAdmission },
 ): RegistryModelSnapshot[] {
   const available = new Set(ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`));
   const snapshots: RegistryModelSnapshot[] = [];
@@ -271,7 +271,9 @@ export function buildRegistrySnapshot(
     if (!vendor) continue;
     if (!matchesScope(model.provider, model.id, scope.patterns)) continue;
     const health = findEndpointHealth(scope.health, model.provider, model.id);
-    const circuit = circuits ? circuitVerdict(circuits.store, model.provider, model.id, circuits.now) : undefined;
+    const circuit = circuits
+      ? circuitVerdict(circuits.store, model.provider, model.id, circuits.now, circuits.admission)
+      : undefined;
     snapshots.push({
       ...(health ? { health } : {}),
       ...(circuit && !circuit.usable ? { circuitOpen: circuit.reason } : {}),

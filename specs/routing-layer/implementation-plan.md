@@ -1,7 +1,7 @@
 # Routing layer — implementation plan
 
-Status: **implemented and real-provider evaluated**. Deferred active health recovery and workflow-specific horizon work
-is tracked in [`future-work.md`](future-work.md).
+Status: **implemented and real-provider evaluated**. Deferred workflow-specific horizon work is tracked in
+[`future-work.md`](future-work.md).
 
 This is the execution plan for [`SPEC.md`](SPEC.md). The provenance and disposition of its historical design inputs are
 recorded in [`source-basis.md`](source-basis.md); every adopted requirement is restated in checked-in documents below.
@@ -92,9 +92,11 @@ attempts/endpoints within a stage, and retained-selection failure behavior. Narr
 fast paths avoid unnecessary classification without becoming broad lexical task retention. Classifier telemetry now adds
 exactly one privacy-safe `classifier_invocation` request metric alongside the non-additive legacy `classifier_attempt`
 diagnostics, with optional bounded OTel annotations. The JSONL store serializes all append attempts, bounds each caller
-to 250 ms, fails active mode safe to shadow, and consumes late settlement without overtaking or retrying.
-Provider-adapter timeout normalization remains deferred. Cross-lease endpoint and provider circuit breakers are
-implemented in `extensions/router/core/circuit-breaker.ts` (#53); active health recovery probing is tracked in #54.
+to 250 ms, fails active mode safe to shadow, and consumes late settlement without overtaking or retrying. Cross-lease
+endpoint and provider circuit breakers are implemented in `extensions/router/core/circuit-breaker.ts` (#53). Active
+health recovery (#54) adds bounded synthetic probes, probe-gated half-open re-admission, and operator controls in
+`extensions/router/core/health-probe.ts`; probes use one router deadline across provider adapters, and cancellation is
+local only, so remote state after an abort is recorded as unknown.
 
 ### 5. Evaluation and rollout gates
 

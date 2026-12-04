@@ -12,13 +12,24 @@
  * they cannot leak into the quality evidence that ranks routes.
  *
  * Every function is pure and takes `now` in epoch milliseconds, so timing is deterministic under
- * test. Background recovery probing is out of scope (nigel-upstart/pi-buildout#54): a circuit only
- * becomes half-open by time and only closes when a real attempt succeeds.
+ * test. A circuit only becomes half-open by time. It closes when an attempt succeeds: a real attempt,
+ * or a synthetic health probe (`health-probe.ts`, nigel-upstart/pi-buildout#54) that one process
+ * claims through a bounded probe lease. Operators can also reset or trip a circuit by hand.
  */
+import { isDeepStrictEqual } from "node:util";
 import { isProviderQuotaExhaustionError } from "./fallback.ts";
 
 type CircuitState = "closed" | "open" | "half_open";
 type CircuitScope = "endpoint" | "provider";
+
+/**
+ * What produced a transition: a real routed attempt, a synthetic health probe, an operator command,
+ * or the cooldown clock. Absent means `observed`, the only cause before health probes existed.
+ */
+type CircuitTransitionCause = "observed" | "probe" | "operator" | "cooldown";
+
+/** One endpoint, or with no `modelId` one whole provider. */
+export type CircuitTarget = { provider: string; modelId?: string };
 
 /** Availability failure observed for one attempt. Anything else is not a health signal. */
 export type CircuitFailureSignal = "rate_limit" | "server_error" | "timeout" | "transport" | "auth" | "quota";
@@ -55,6 +66,13 @@ export type CircuitRecord = {
    */
   lastSuccessAt?: number;
   lastSignal?: CircuitFailureSignal;
+  /**
+   * Epoch ms until which a background probe reserves this circuit. A revoked probe can retain
+   * its reservation without retaining authority to apply its result.
+   */
+  probeLeaseUntil?: number;
+  /** Distinguishes claims even when two leases have the same expiry. */
+  probeLeaseId?: string;
 };
 
 export type CircuitStore = ReadonlyMap<string, CircuitRecord>;
@@ -71,6 +89,7 @@ export type CircuitTransition = {
   consecutiveFailures: number;
   tripCount: number;
   openedUntil?: number;
+  cause?: CircuitTransitionCause;
 };
 
 export type CircuitUpdate = { store: CircuitStore; transitions: CircuitTransition[] };
@@ -144,7 +163,12 @@ function cooldownFor(signal: CircuitFailureSignal, tripCount: number, config: Ci
   return Math.min(base * 2 ** exponent, config.maxCooldownMs);
 }
 
-function transitionOf(record: CircuitRecord, from: CircuitState, at: number): CircuitTransition {
+function transitionOf(
+  record: CircuitRecord,
+  from: CircuitState,
+  at: number,
+  cause: CircuitTransitionCause = "observed",
+): CircuitTransition {
   return {
     scope: record.scope,
     provider: record.provider,
@@ -156,6 +180,7 @@ function transitionOf(record: CircuitRecord, from: CircuitState, at: number): Ci
     consecutiveFailures: record.consecutiveFailures,
     tripCount: record.tripCount,
     ...(record.openedUntil === undefined ? {} : { openedUntil: record.openedUntil }),
+    ...(cause === "observed" ? {} : { cause }),
   };
 }
 
@@ -172,7 +197,7 @@ export function advanceCircuits(store: CircuitStore, now: number): CircuitUpdate
     // Expiry keeps the timestamp of the most recent availability observation and the cooldown deadline.
     const halfOpen: CircuitRecord = { ...record, state: "half_open" };
     next.set(key, halfOpen);
-    transitions.push(transitionOf(halfOpen, "open", at));
+    transitions.push(transitionOf(halfOpen, "open", at, "cooldown"));
   }
   return { store: transitions.length ? next : store, transitions };
 }
@@ -183,6 +208,7 @@ function failRecord(
   signal: CircuitFailureSignal,
   now: number,
   config: CircuitBreakerConfig,
+  cause: CircuitTransitionCause,
 ): { record: CircuitRecord; transition?: CircuitTransition } {
   const from = existing?.state ?? "closed";
   // An attempt that reached a still-open circuit (an operator selection, or a race with another
@@ -232,13 +258,13 @@ function failRecord(
     ...lastSuccess,
     lastSignal: signal,
   };
-  return { record, transition: transitionOf(record, from, observedAt) };
+  return { record, transition: transitionOf(record, from, observedAt, cause) };
 }
 
 /** Records one availability failure against the endpoint or, for account-level signals, the provider. */
 export function recordCircuitFailure(
   store: CircuitStore,
-  input: { provider: string; modelId: string; signal: CircuitFailureSignal; now: number },
+  input: { provider: string; modelId: string; signal: CircuitFailureSignal; now: number; cause?: "observed" | "probe" },
   config: CircuitBreakerConfig = DEFAULT_CIRCUIT_BREAKER_CONFIG,
 ): CircuitUpdate {
   const advanced = advanceCircuits(store, input.now);
@@ -251,9 +277,19 @@ export function recordCircuitFailure(
     scope === "provider"
       ? { scope, provider: input.provider }
       : { scope, provider: input.provider, modelId: input.modelId };
-  const { record, transition } = failRecord(next.get(key), identity, input.signal, input.now, config);
+  const { record, transition } = failRecord(
+    next.get(key),
+    identity,
+    input.signal,
+    input.now,
+    config,
+    input.cause ?? "observed",
+  );
   next.set(key, record);
-  if (transition) transitions.push(transition);
+  if (transition) {
+    transitions.push(transition);
+    if (scope === "provider") revokeEndpointProbeClaims(next, input.provider);
+  }
   return { store: pruneCircuits(next, input.now, config), transitions };
 }
 
@@ -265,7 +301,7 @@ export function recordCircuitFailure(
  */
 export function recordCircuitSuccess(
   store: CircuitStore,
-  input: { provider: string; modelId: string; now: number },
+  input: { provider: string; modelId: string; now: number; cause?: "observed" | "probe" },
   config: CircuitBreakerConfig = DEFAULT_CIRCUIT_BREAKER_CONFIG,
 ): CircuitUpdate {
   const advanced = advanceCircuits(store, input.now);
@@ -315,17 +351,54 @@ export function recordCircuitSuccess(
           };
     next.set(key, closed);
     changed = true;
-    if (existing && existing.state !== "closed") transitions.push(transitionOf(closed, existing.state, input.now));
+    if (existing && existing.state !== "closed") {
+      transitions.push(transitionOf(closed, existing.state, input.now, input.cause ?? "observed"));
+    }
   }
   return { store: changed ? pruneCircuits(next, input.now, config) : store, transitions };
 }
 
 export type CircuitVerdict = { usable: true; state: "closed" | "half_open" } | { usable: false; reason: string };
 
+/**
+ * How router selection re-admits a half-open circuit. `passive` admits the next real attempt as the
+ * trial. `probe` holds a half-open circuit out of selection until a health probe closes it, but only
+ * for `graceMs` after its cooldown expired: if no probe could run in that window (probing disabled
+ * in every process, no credentials, a crashed prober), selection falls back to passive admission so
+ * a recovered endpoint is never stranded.
+ */
+export type CircuitAdmission = { mode: "passive" } | { mode: "probe"; graceMs: number };
+
+const PASSIVE_ADMISSION: CircuitAdmission = Object.freeze({ mode: "passive" });
+
+function circuitsForEndpoint(store: CircuitStore, provider: string, modelId: string) {
+  return [store.get(providerKey(provider)), store.get(endpointKey(provider, modelId))];
+}
+
+/** Discard pending endpoint results after a provider trip, retaining the lease deadline to prevent overlapping probes. */
+function revokeEndpointProbeClaims(store: Map<string, CircuitRecord>, provider: string): void {
+  for (const [key, record] of store) {
+    if (record.scope !== "endpoint" || record.provider !== provider || record.probeLeaseId === undefined) continue;
+    const endpoint = { ...record };
+    delete endpoint.probeLeaseId;
+    store.set(key, endpoint);
+  }
+}
+
+function isHealthyProviderRecord(record: CircuitRecord | undefined): boolean {
+  return record?.state === "closed" && record.consecutiveFailures === 0 && record.lastSuccessAt === record.updatedAt;
+}
+
 /** Whether router selection may use an endpoint. A provider circuit covers every endpoint it serves. */
-export function circuitVerdict(store: CircuitStore, provider: string, modelId: string, now: number): CircuitVerdict {
+export function circuitVerdict(
+  store: CircuitStore,
+  provider: string,
+  modelId: string,
+  now: number,
+  admission: CircuitAdmission = PASSIVE_ADMISSION,
+): CircuitVerdict {
   let halfOpen = false;
-  for (const record of [store.get(providerKey(provider)), store.get(endpointKey(provider, modelId))]) {
+  for (const record of circuitsForEndpoint(store, provider, modelId)) {
     if (!record) continue;
     const state = effectiveState(record, now);
     if (state === "open") {
@@ -333,9 +406,201 @@ export function circuitVerdict(store: CircuitStore, provider: string, modelId: s
       const signal = record.lastSignal === undefined ? "" : ` after ${record.lastSignal}`;
       return { usable: false, reason: `${record.scope} circuit open${until}${signal}` };
     }
-    if (state === "half_open") halfOpen = true;
+    if (state === "half_open") {
+      if (admission.mode === "probe" && awaitingProbe(record, now, admission.graceMs)) {
+        return { usable: false, reason: `${record.scope} circuit half-open awaiting health probe` };
+      }
+      halfOpen = true;
+    }
   }
   return { usable: true, state: halfOpen ? "half_open" : "closed" };
+}
+
+/** A half-open record with a cooldown deadline is held for a probe until the grace window ends. */
+function awaitingProbe(record: CircuitRecord, now: number, graceMs: number): boolean {
+  // Without a deadline (an older writer), there is no bound on the hold, so admit passively.
+  if (record.openedUntil === undefined) return false;
+  return now < record.openedUntil + Math.max(0, graceMs);
+}
+
+function targetKey(target: CircuitTarget): string {
+  return target.modelId === undefined ? providerKey(target.provider) : endpointKey(target.provider, target.modelId);
+}
+
+function matchesTarget(record: CircuitRecord, target: CircuitTarget | "all"): boolean {
+  if (target === "all") return true;
+  if (record.provider !== target.provider) return false;
+  // A provider target covers the provider circuit and every endpoint circuit it serves.
+  return target.modelId === undefined || (record.scope === "endpoint" && record.modelId === target.modelId);
+}
+
+/** A provider probe conflicts with any endpoint probe for the same provider. */
+export function hasConflictingHealthProbeLease(store: CircuitStore, target: CircuitTarget, now: number): boolean {
+  const holdsLease = (record: CircuitRecord | undefined) =>
+    record?.probeLeaseUntil !== undefined && now < record.probeLeaseUntil;
+  if (holdsLease(store.get(providerKey(target.provider)))) return true;
+  if (target.modelId !== undefined) return holdsLease(store.get(endpointKey(target.provider, target.modelId)));
+  for (const record of store.values()) {
+    if (record.scope === "endpoint" && record.provider === target.provider && holdsLease(record)) return true;
+  }
+  return false;
+}
+
+export type HealthProbeClaim = {
+  expiresAt: number;
+  matches(store: CircuitStore, now: number, signal?: CircuitFailureSignal): boolean;
+};
+
+/**
+ * Claims the health probe of one effectively half-open circuit for `leaseMs`. An unexpired lease
+ * on the target or an overlapping provider/endpoint circuit blocks the claim. The claim is not
+ * an observation and does not change the circuit state.
+ */
+export function claimHealthProbe(
+  store: CircuitStore,
+  target: CircuitTarget,
+  now: number,
+  leaseMs: number,
+  probe: { modelId: string; leaseId: string },
+): CircuitUpdate & ({ claimed: true; claim: HealthProbeClaim } | { claimed: false }) {
+  const advanced = advanceCircuits(store, now);
+  const key = targetKey(target);
+  const record = advanced.store.get(key);
+  if (!record || effectiveState(record, now) !== "half_open") return { ...advanced, claimed: false };
+  if (hasConflictingHealthProbeLease(advanced.store, target, now)) return { ...advanced, claimed: false };
+  const expiresAt = now + Math.max(1, leaseMs);
+  const next = new Map(advanced.store);
+  next.set(key, { ...record, probeLeaseUntil: expiresAt, probeLeaseId: probe.leaseId });
+  const { provider } = target;
+  const { modelId } = probe;
+  const [claimedProvider, claimedEndpoint] = circuitsForEndpoint(next, provider, modelId);
+  return {
+    store: next,
+    transitions: advanced.transitions,
+    claimed: true,
+    claim: {
+      expiresAt,
+      matches: (latest, checkedAt, signal) => {
+        if (checkedAt >= expiresAt) return false;
+        const [currentProvider, currentEndpoint] = circuitsForEndpoint(latest, provider, modelId);
+        if (!isDeepStrictEqual(currentEndpoint, claimedEndpoint)) return false;
+        if (isDeepStrictEqual(currentProvider, claimedProvider)) return true;
+        // An endpoint result can survive a sibling success while the provider remains healthy.
+        // Provider trips revoke endpoint claim IDs and provider resets remove the endpoint records.
+        return (
+          target.modelId !== undefined &&
+          (signal === undefined || signalScope(signal) === "endpoint") &&
+          (claimedProvider === undefined || isHealthyProviderRecord(claimedProvider)) &&
+          isHealthyProviderRecord(currentProvider)
+        );
+      },
+    },
+  };
+}
+
+/**
+ * Operator reset: forgets every matching record, so the endpoints are closed with no failure history
+ * or backoff. It records no success time, because nothing was observed to succeed.
+ */
+export function resetCircuits(store: CircuitStore, target: CircuitTarget | "all", now: number): CircuitUpdate {
+  const next = new Map(store);
+  const transitions: CircuitTransition[] = [];
+  for (const [key, record] of store) {
+    if (!matchesTarget(record, target)) continue;
+    next.delete(key);
+    const from = effectiveState(record, now);
+    if (from === "closed") continue;
+    const closed: CircuitRecord = { ...record, state: "closed", consecutiveFailures: 0, tripCount: 0 };
+    delete closed.openedUntil;
+    delete closed.lastSignal;
+    transitions.push(transitionOf(closed, from, now, "operator"));
+  }
+  return { store: transitions.length || next.size !== store.size ? next : store, transitions };
+}
+
+/**
+ * Operator trip: opens one endpoint or provider circuit for `durationMs`, bounded by the configured
+ * maximum cooldown. A later trip replaces the deadline. It keeps the backoff counter unchanged, so an
+ * operator trip neither shortens nor lengthens automatic backoff.
+ */
+export function tripCircuit(
+  store: CircuitStore,
+  target: CircuitTarget,
+  now: number,
+  durationMs: number,
+  config: CircuitBreakerConfig = DEFAULT_CIRCUIT_BREAKER_CONFIG,
+): CircuitUpdate {
+  const key = targetKey(target);
+  const existing = store.get(key);
+  const from = existing ? effectiveState(existing, now) : "closed";
+  const bounded = Math.min(Math.max(1, Math.floor(durationMs)), config.maxCooldownMs);
+  const record: CircuitRecord = {
+    ...(target.modelId === undefined
+      ? { scope: "provider", provider: target.provider }
+      : { scope: "endpoint", provider: target.provider, modelId: target.modelId }),
+    state: "open",
+    consecutiveFailures: existing?.consecutiveFailures ?? 0,
+    tripCount: existing?.tripCount ?? 0,
+    openedUntil: now + bounded,
+    updatedAt: Math.max(now, existing?.updatedAt ?? now),
+    ...(existing?.lastSuccessAt === undefined ? {} : { lastSuccessAt: existing.lastSuccessAt }),
+    ...(existing?.lastSignal === undefined ? {} : { lastSignal: existing.lastSignal }),
+    // Revoke the result while keeping the time reservation for any request still in flight.
+    ...(existing?.probeLeaseUntil !== undefined && now < existing.probeLeaseUntil
+      ? { probeLeaseUntil: existing.probeLeaseUntil }
+      : {}),
+  };
+  const next = new Map(store);
+  next.set(key, record);
+  if (record.scope === "provider") revokeEndpointProbeClaims(next, target.provider);
+  return { store: pruneCircuits(next, now, config), transitions: [transitionOf(record, from, now, "operator")] };
+}
+
+/** One row of the operator view of persisted circuits; `state` is the effective state at `now`. */
+export type CircuitInspection = {
+  scope: CircuitScope;
+  provider: string;
+  modelId?: string;
+  state: CircuitState;
+  consecutiveFailures: number;
+  tripCount: number;
+  lastSignal?: CircuitFailureSignal;
+  openedUntil?: number;
+  probeLeaseUntil?: number;
+};
+
+/** Every persisted record with its effective state, providers before their endpoints. */
+export function inspectCircuits(store: CircuitStore, now: number): CircuitInspection[] {
+  return [...store.values()]
+    .sort(
+      (left, right) =>
+        left.provider.localeCompare(right.provider) ||
+        (left.scope === right.scope ? 0 : left.scope === "provider" ? -1 : 1) ||
+        (left.modelId ?? "").localeCompare(right.modelId ?? ""),
+    )
+    .map((record) => ({
+      scope: record.scope,
+      provider: record.provider,
+      ...(record.modelId === undefined ? {} : { modelId: record.modelId }),
+      state: effectiveState(record, now),
+      consecutiveFailures: record.consecutiveFailures,
+      tripCount: record.tripCount,
+      ...(record.lastSignal === undefined ? {} : { lastSignal: record.lastSignal }),
+      ...(record.openedUntil === undefined ? {} : { openedUntil: record.openedUntil }),
+      ...(record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil
+        ? { probeLeaseUntil: record.probeLeaseUntil }
+        : {}),
+    }));
+}
+
+/** Effectively half-open records, oldest cooldown expiry first: the ones a health probe may test. */
+export function halfOpenCircuits(store: CircuitStore, now: number): CircuitRecord[] {
+  return [...store.values()]
+    .filter((record) => effectiveState(record, now) === "half_open")
+    .sort(
+      (left, right) =>
+        (left.openedUntil ?? 0) - (right.openedUntil ?? 0) || recordKey(left).localeCompare(recordKey(right)),
+    );
 }
 
 /**
@@ -430,6 +695,7 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
   const lastSignal = CIRCUIT_FAILURE_SIGNALS.find((signal) => signal === raw.lastSignal);
   // Older writers omit these optional fields; an invalid value is dropped rather than the record.
   const keepsCooldown = (state === "open" || state === "half_open") && isEpochMs(raw.openedUntil);
+  const keepsLease = state !== "closed" && isEpochMs(raw.probeLeaseUntil);
   return {
     scope,
     provider: raw.provider,
@@ -441,6 +707,8 @@ function parseRecord(value: unknown): CircuitRecord | undefined {
     updatedAt: raw.updatedAt,
     ...(isEpochMs(raw.lastSuccessAt) ? { lastSuccessAt: raw.lastSuccessAt } : {}),
     ...(lastSignal ? { lastSignal } : {}),
+    ...(keepsLease ? { probeLeaseUntil: raw.probeLeaseUntil as number } : {}),
+    ...(keepsLease && typeof raw.probeLeaseId === "string" ? { probeLeaseId: raw.probeLeaseId } : {}),
   };
 }
 
