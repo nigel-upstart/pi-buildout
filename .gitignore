@@ -31,6 +31,7 @@ router-telemetry/
 
 # Local editor/agent state
 .DS_Store
+/.sardine-run/
 .serena/
 
 # RustRover
