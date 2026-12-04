@@ -712,6 +712,35 @@ describe("ordinary route selection", () => {
     assert.equal(openaiReviewer.endpointEffectiveCost, ordinary.primary.endpointEffectiveCost);
   });
 
+  it("excludes an endpoint with an open circuit from primary selection and fallbacks", () => {
+    const baseline = selectOrdinaryRoute("median_repository_implementation", registry(), REQUIREMENTS);
+    assert.equal(baseline.kind, "ordinary");
+    const winner = `${baseline.primary.provider}/${baseline.primary.modelId}`;
+    const decision = selectOrdinaryRoute(
+      "median_repository_implementation",
+      registry().map((entry) =>
+        `${entry.provider}/${entry.modelId}` === winner
+          ? { ...entry, circuitOpen: "endpoint circuit open until 2026-12-01T12:01:00.000Z after server_error" }
+          : entry,
+      ),
+      REQUIREMENTS,
+    );
+    assert.equal(decision.kind, "ordinary");
+    assert.ok(
+      [decision.primary, ...decision.fallbacks].every((choice) => `${choice.provider}/${choice.modelId}` !== winner),
+    );
+    assert.deepEqual(
+      decision.exclusions.filter((exclusion) => exclusion.candidate === winner),
+      [
+        {
+          candidate: winner,
+          code: "circuit_open",
+          detail: "endpoint circuit open until 2026-12-01T12:01:00.000Z after server_error",
+        },
+      ],
+    );
+  });
+
   it("filters broad endpoint eligibility and malformed pricing before cost comparison", () => {
     const poisonedPrice = { input: Number.NaN, output: 30, cacheRead: 0.5, cacheWrite: 6.25 };
     const unavailable = {

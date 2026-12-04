@@ -243,6 +243,17 @@ implementation or private API was adopted. The published `1.3.0` `AgentSession.s
 awaited, so the router records each expected effort echo, including the model switch's default-effort change, by its
 observed level transition and consumes it on arrival instead of relying on a synchronous flag window.
 
+The published Pi `1.6.0` packages (MIT, [tag v1.6.0](https://github.com/earendil-works/pi/tree/v1.6.0)) were inspected
+for `message_end` and `after_provider_response` visibility and for the startup-abort path through model-runtime
+authorization. The router observes finalized assistant messages and uses the public abort hook before dispatching on an
+open circuit. The `AgentSession` auto-retry path (`agent.continue()` emits `agent_start` without `before_agent_start`)
+and the `pi-ai` Codex adapter's `parseErrorResponse` (every stream-open 429, including `usage_limit_reached`, becomes
+one usage-limit message) were inspected to decide where the router re-checks a circuit and how it classifies that
+message. The router matches the message text only; Pi's adapter was not patched. It uses the existing Pi overlay
+dependency [`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-lockfile/tree/v4.1.2) (MIT) via its
+public asynchronous API to serialize circuit-state writes. The router uses its own state format, transitions, and
+recovery logic; Pi's transport and cache warming implementations are outside the router's scope.
+
 No Pi code, issue prose, or documentation prose was copied or modified.
 
 ### Pi host contract canary

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -8,9 +8,12 @@ import { POLICY_VERSION } from "./core/policy.ts";
 import { conservativeFeatures } from "./core/features.ts";
 import { createTaskLease } from "./core/lease.ts";
 import { selectReviewRoute } from "./core/routing.ts";
+import { recordCircuitFailure, recordCircuitSuccess } from "./core/circuit-breaker.ts";
 import {
   buildRegistrySnapshot,
   cacheEstimate,
+  mutateCircuitStore,
+  readCircuitStore,
   EMPTY_SCOPE,
   estimateFinishedTokens,
   latestReportedContextTokens,
@@ -827,5 +830,119 @@ describe("last known router mode", () => {
       if (previousPath === undefined) delete process.env.PI_ROUTER_LAST_MODE_PATH;
       else process.env.PI_ROUTER_LAST_MODE_PATH = previousPath;
     }
+  });
+});
+
+describe("circuit breaker state file", () => {
+  const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+  it("marks only endpoints whose circuit is open in the registry snapshot", () => {
+    const sol = getModel("openai-codex", "gpt-6-sol");
+    const terra = getModel("openai-codex", "gpt-5.6-terra");
+    assert.ok(sol && terra);
+    let store = new Map();
+    for (let index = 0; index < 3; index++) {
+      store = recordCircuitFailure(store, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "server_error",
+        now: T0 + index,
+      }).store;
+    }
+    const ctx = { modelRegistry: { getAll: () => [sol, terra], getAvailable: () => [sol, terra] } };
+    const open = buildRegistrySnapshot(ctx, EMPTY_SCOPE, { store, now: T0 + 10 });
+    assert.match(open.find((entry) => entry.modelId === "gpt-6-sol").circuitOpen, /^endpoint circuit open until/);
+    assert.equal(open.find((entry) => entry.modelId === "gpt-5.6-terra").circuitOpen, undefined);
+    // Once the cooldown expires the endpoint is half-open and eligible again.
+    const halfOpen = buildRegistrySnapshot(ctx, EMPTY_SCOPE, { store, now: T0 + 2 + 60_000 });
+    assert.equal(halfOpen.find((entry) => entry.modelId === "gpt-6-sol").circuitOpen, undefined);
+    assert.equal(
+      buildRegistrySnapshot(ctx, EMPTY_SCOPE).every((entry) => entry.circuitOpen === undefined),
+      true,
+    );
+  });
+
+  it("persists across a restart, retains independent records, and closes a shared circuit", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "nested", "circuits.json");
+    assert.equal((await readCircuitStore(path)).size, 0, "a missing file is an all-closed store");
+
+    const quota = await mutateCircuitStore(path, (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "quota",
+        now: T0,
+      }),
+    );
+    const restarted = await readCircuitStore(path);
+    assert.deepEqual(restarted, quota.store);
+
+    const other = await mutateCircuitStore(path, (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "anthropic",
+        modelId: "claude-opus-5-5",
+        signal: "quota",
+        now: T0 + 1,
+      }),
+    );
+    assert.deepEqual([...other.store.keys()].sort(), ["provider:anthropic", "provider:openai-codex"]);
+    assert.deepEqual(await readCircuitStore(path), other.store);
+
+    const closed = await mutateCircuitStore(path, (latest) =>
+      recordCircuitSuccess(latest, { provider: "openai-codex", modelId: "gpt-6-sol", now: T0 + 2 }),
+    );
+    assert.equal(closed.store.get("provider:openai-codex").state, "closed");
+    assert.equal(closed.store.get("provider:anthropic").state, "open");
+  });
+
+  it("distinguishes a reset from an unreadable state file", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "circuits.json");
+    await writeFile(path, "{ not json", "utf8");
+    assert.equal((await readCircuitStore(path)).size, 0, "a corrupt file resets to closed");
+    await writeFile(path, '{"schemaVersion":2,"records":[]}', "utf8");
+    assert.equal((await readCircuitStore(path)).size, 0, "a foreign schema resets to closed");
+    await assert.rejects(readCircuitStore(join(path, "nested.json")), { code: "ENOTDIR" });
+  });
+
+  it("serializes overlapping observations and recovers an abandoned lock", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-router-circuits-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "circuits.json");
+    const lockPath = `${path}.lock`;
+    await mkdir(lockPath);
+    // Simulate a process that died holding the lock without slowing the test down.
+    const stale = new Date(Date.now() - 60_000);
+    await utimes(lockPath, stale, stale);
+    await mutateCircuitStore(path, (store) => ({ store, transitions: [] }));
+
+    const fail = (latest) =>
+      recordCircuitFailure(latest, {
+        provider: "openai-codex",
+        modelId: "gpt-6-sol",
+        signal: "server_error",
+        now: T0,
+      });
+    const updates = await Promise.all([
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, fail),
+      mutateCircuitStore(path, (latest) =>
+        recordCircuitFailure(latest, {
+          provider: "anthropic",
+          modelId: "claude-opus-5-5",
+          signal: "quota",
+          now: T0,
+        }),
+      ),
+    ]);
+    const latest = await readCircuitStore(path);
+    assert.equal(latest.get("endpoint:openai-codex/gpt-6-sol").consecutiveFailures, 3);
+    assert.equal(latest.get("endpoint:openai-codex/gpt-6-sol").state, "open");
+    assert.equal(latest.get("provider:anthropic").state, "open");
+    assert.equal(updates.flatMap(({ transitions }) => transitions).length, 2);
   });
 });

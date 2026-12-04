@@ -6,6 +6,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import lockfile from "proper-lockfile";
 import { ARCHETYPES } from "./core/archetype.ts";
 import type { Archetype } from "./core/archetype.ts";
 import { validateFallbackTopology } from "./core/fallback.ts";
@@ -20,6 +21,8 @@ import type { EffortLevel, ModelVendor } from "./core/profiles.ts";
 import { ownProperty } from "./core/object-property.ts";
 import { providerWeightFor, resolveProviderWeights, ROUTER_PROVIDER_WEIGHTS_ENV } from "./core/provider-weights.ts";
 import type { ProviderWeightRejection, ResolvedProviderWeight } from "./core/provider-weights.ts";
+import { circuitVerdict, parseCircuitStore, serializeCircuitStore } from "./core/circuit-breaker.ts";
+import type { CircuitStore, CircuitUpdate } from "./core/circuit-breaker.ts";
 import { findEndpointHealth, isEndpointHealthRecord } from "./core/health.ts";
 import type { EndpointHealthRecord } from "./core/health.ts";
 import { canonicalVendor, isStandaloneReviewRequest } from "./core/routing.ts";
@@ -251,7 +254,7 @@ export function restoreLeaseState(entries: readonly unknown[], defaultMode: Leas
 /**
  * The registry the router may choose from: every model the operator scoped in through
  * `enabledModels`, narrowed to the ones whose vendor the router supports, annotated with configured
- * availability and last observed health.
+ * availability, last observed health, and any open cross-lease circuit.
  *
  * Scope comes from settings rather than from a table in this repository, because the set of models a
  * machine can actually reach is the operator's decision and changes without this code changing.
@@ -259,6 +262,7 @@ export function restoreLeaseState(entries: readonly unknown[], defaultMode: Leas
 export function buildRegistrySnapshot(
   ctx: ExtensionContext,
   scope: RouterScope = EMPTY_SCOPE,
+  circuits?: { store: CircuitStore; now: number },
 ): RegistryModelSnapshot[] {
   const available = new Set(ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`));
   const snapshots: RegistryModelSnapshot[] = [];
@@ -267,8 +271,10 @@ export function buildRegistrySnapshot(
     if (!vendor) continue;
     if (!matchesScope(model.provider, model.id, scope.patterns)) continue;
     const health = findEndpointHealth(scope.health, model.provider, model.id);
+    const circuit = circuits ? circuitVerdict(circuits.store, model.provider, model.id, circuits.now) : undefined;
     snapshots.push({
       ...(health ? { health } : {}),
+      ...(circuit && !circuit.usable ? { circuitOpen: circuit.reason } : {}),
       provider: model.provider,
       modelId: model.id,
       name: model.name,
@@ -373,6 +379,68 @@ async function readJsonFile(path: string): Promise<unknown> {
     return JSON.parse(await readFile(path, "utf8"));
   } catch {
     return undefined;
+  }
+}
+
+/** Cross-lease circuit breaker state, shared by every pi process on this machine. */
+const ROUTER_CIRCUIT_STATE_FILE = "router-circuit-breakers.json";
+
+export function circuitStatePath(agentDir: string): string {
+  return process.env.PI_ROUTER_CIRCUIT_STATE_PATH ?? join(agentDir, ROUTER_CIRCUIT_STATE_FILE);
+}
+
+/** A missing or invalid file is all-closed. Other read errors leave recovery to the caller. */
+export async function readCircuitStore(path: string): Promise<CircuitStore> {
+  let contents: string;
+  try {
+    contents = await readFile(path, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return new Map();
+    throw error;
+  }
+  try {
+    return parseCircuitStore(JSON.parse(contents));
+  } catch (error) {
+    if (error instanceof SyntaxError) return new Map();
+    throw error;
+  }
+}
+
+/**
+ * Applies observations to the latest shared state under a cross-process lock. The atomic rename
+ * keeps lock-free readers from seeing an incomplete file. Returning the same store skips the write.
+ */
+export async function mutateCircuitStore(
+  path: string,
+  apply: (latest: CircuitStore) => CircuitUpdate,
+): Promise<CircuitUpdate> {
+  await mkdir(dirname(path), { recursive: true });
+  let compromised: Error | undefined;
+  // realpath is disabled because the store may not exist yet. All writers lock its adjacent .lock directory.
+  const release = await lockfile.lock(path, {
+    realpath: false,
+    retries: { retries: 8, minTimeout: 10, maxTimeout: 75, randomize: true },
+    onCompromised: (error) => {
+      compromised = error;
+    },
+  });
+  try {
+    const latest = await readCircuitStore(path);
+    const update = apply(latest);
+    if (update.store === latest) return update;
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(serializeCircuitStore(update.store), undefined, 2)}\n`, "utf8");
+      if (compromised) throw compromised;
+      await rename(temporary, path);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return update;
+  } finally {
+    // A release error cannot undo a committed rename. Retrying that update would double-count it.
+    await release().catch(() => undefined);
   }
 }
 

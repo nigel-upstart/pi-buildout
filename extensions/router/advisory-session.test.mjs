@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -13,8 +13,10 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import routerExtension from "./index.ts";
+import { deriveArchetype } from "./core/archetype.ts";
 import { conservativeFeatures } from "./core/features.ts";
 import { POLICY_VERSION } from "./core/policy.ts";
+import { parentSession, sdkFixture, streamMessage } from "./fixtures/pi-sdk.mjs";
 
 // Isolate dispatch from scheduling: initialize the actual router through its lifecycle hooks and
 // validators, then mount its unmodified tool hooks in a real Pi session. Only model output and
@@ -140,6 +142,8 @@ for (const phase of ["planning", "executing", "building"]) {
     let session;
     const previousScope = process.env.PI_ROUTER_MODEL_SCOPE;
     process.env.PI_ROUTER_MODEL_SCOPE = "*";
+    const previousCircuits = process.env.PI_ROUTER_CIRCUIT_STATE_PATH;
+    process.env.PI_ROUTER_CIRCUIT_STATE_PATH = join(cwd, "circuits.json");
     try {
       const manager = SessionManager.inMemory(cwd);
       const { hooks, latest } = await activeRouter(cwd, manager.getSessionId(), phase);
@@ -253,7 +257,92 @@ for (const phase of ["planning", "executing", "building"]) {
       session?.dispose();
       if (previousScope === undefined) delete process.env.PI_ROUTER_MODEL_SCOPE;
       else process.env.PI_ROUTER_MODEL_SCOPE = previousScope;
+      if (previousCircuits === undefined) delete process.env.PI_ROUTER_CIRCUIT_STATE_PATH;
+      else process.env.PI_ROUTER_CIRCUIT_STATE_PATH = previousCircuits;
       await rm(cwd, { recursive: true, force: true });
     }
   });
 }
+
+it("real Pi stops an unroutable active turn before the open model's provider adapter", async (t) => {
+  const fixture = await sdkFixture(t);
+  const circuitStatePath = join(fixture.cwd, "circuits.json");
+  const now = Date.UTC(2026, 11, 1, 12);
+  const { provider, id: modelId } = fixture.model;
+  const previousScope = process.env.PI_ROUTER_MODEL_SCOPE;
+  process.env.PI_ROUTER_MODEL_SCOPE = `${provider}/${modelId}`;
+  t.after(() => {
+    if (previousScope === undefined) delete process.env.PI_ROUTER_MODEL_SCOPE;
+    else process.env.PI_ROUTER_MODEL_SCOPE = previousScope;
+  });
+  await fixture.runtime.setRuntimeApiKey(provider, "runtime-fixture-key");
+  fixture.respond = (model) => streamMessage(model, [{ type: "text", text: "Fixture response" }]);
+  const telemetry = [];
+  const notifications = [];
+  const settled = [];
+  const features = conservativeFeatures("isolated routing fixture");
+  const session = await parentSession(t, fixture, [
+    (pi) => {
+      pi.on("session_start", () => pi.appendEntry("model-router-state", { mode: "active", manualOverride: false }));
+      pi.on("agent_settled", (event) => {
+        settled.push(event.aborted);
+      });
+    },
+    (pi) =>
+      routerExtension(pi, {
+        circuitStatePath,
+        now: () => now,
+        telemetry: {
+          append: async (event) => {
+            telemetry.push(event);
+          },
+          read: async () => [],
+        },
+        classifyTask: async () => ({
+          features,
+          archetype: deriveArchetype(features),
+          escalated: false,
+          failedClosed: false,
+          attempts: [],
+        }),
+      }),
+  ]);
+  await session.bindExtensions({
+    uiContext: {
+      notify: (message) => notifications.push(message),
+      setStatus() {},
+      setWorkingMessage() {},
+      setWorkingVisible() {},
+      theme: { fg: (_color, message) => message },
+    },
+  });
+
+  await session.prompt("Inspect the local project configuration.");
+  assert.equal(fixture.requests.length, 1, "the current model is reachable before its circuit opens");
+  assert.equal(fixture.requests[0].options.apiKey, "runtime-fixture-key");
+  await writeFile(
+    circuitStatePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      records: [
+        {
+          scope: "endpoint",
+          provider,
+          modelId,
+          state: "open",
+          consecutiveFailures: 3,
+          tripCount: 1,
+          openedUntil: now + 60_000,
+          updatedAt: now,
+          lastSignal: "server_error",
+        },
+      ],
+    }),
+  );
+
+  await session.prompt("Investigate a different local configuration.");
+  assert.equal(telemetry.findLast(({ kind }) => kind === "route_decision")?.data.kind, "unroutable");
+  assert.match(notifications.at(-1), /no authorized route available.+circuit open/i);
+  assert.deepEqual(settled, [false, true]);
+  assert.equal(fixture.requests.length, 1, "Pi must never call the underlying adapter for the blocked turn");
+});

@@ -27,7 +27,8 @@ type TelemetryEventKind =
   | "attempt_completed"
   | "fallback"
   | "outcome"
-  | "advisory_step_skipped";
+  | "advisory_step_skipped"
+  | "circuit_transition";
 
 /** Correction application/deferral boundary; absent on legacy records. */
 export type SecondarySwapBoundary = "idle" | "next_run" | "dropped" | "rejected";

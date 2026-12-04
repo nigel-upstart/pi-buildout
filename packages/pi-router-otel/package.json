@@ -48,6 +48,7 @@
     "@opentelemetry/sdk-metrics": "2.11.0",
     "@opentelemetry/sdk-trace-base": "2.11.0",
     "@opentelemetry/semantic-conventions": "1.43.0",
+    "proper-lockfile": "4.1.2",
     "xstate": "5.33.2"
   }
 }

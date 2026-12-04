@@ -48,6 +48,11 @@ export type RegistryModelSnapshot = {
   providerWeight?: ResolvedProviderWeight;
   /** Last observed outcome for this endpoint, from the probe record. Absent means never probed. */
   health?: EndpointHealth;
+  /**
+   * Why a cross-lease circuit breaker currently excludes this endpoint (see `circuit-breaker.ts`).
+   * Absent when its endpoint and provider circuits are closed or half-open.
+   */
+  circuitOpen?: string;
 };
 
 export type RouteRequirements = {
@@ -60,6 +65,7 @@ type ExclusionCode =
   | "not_in_registry"
   | "not_in_scope"
   | "endpoint_unhealthy"
+  | "circuit_open"
   | "endpoint_pricing_invalid"
   | "unavailable"
   | "context_headroom"
@@ -459,6 +465,10 @@ function evaluateEndpoint(
   const health = healthVerdict(model.health);
   if (!health.usable) {
     exclusions.push({ candidate: key, code: "endpoint_unhealthy", detail: health.reason });
+    return undefined;
+  }
+  if (model.circuitOpen !== undefined) {
+    exclusions.push({ candidate: key, code: "circuit_open", detail: model.circuitOpen });
     return undefined;
   }
   const policy = BOOTSTRAP_ROUTE_POLICIES[archetype];

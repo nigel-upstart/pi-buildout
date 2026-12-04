@@ -72,6 +72,10 @@ function diagnosticForEndpoint(
     exclusions.push({ source: "scope", candidate, code: "endpoint_unhealthy", detail: health.reason });
     return undefined;
   }
+  if (model.circuitOpen !== undefined) {
+    exclusions.push({ source: "scope", candidate, code: "circuit_open", detail: model.circuitOpen });
+    return undefined;
+  }
 
   let cacheWriteClassification: CacheWriteClassification | undefined;
   try {
@@ -111,8 +115,9 @@ function diagnosticForEndpoint(
 
 /**
  * Builds a behavior-neutral view of the scoped registry. Endpoint eligibility here is limited to
- * scope-wide facts (availability, persisted health, and valid pricing); task-specific exclusions are
- * carried from the latest route decision rather than guessed without an archetype or requirements.
+ * scope-wide facts (availability, persisted health, open circuits, and valid pricing); task-specific
+ * exclusions are carried from the latest route decision rather than guessed without an archetype or
+ * requirements.
  */
 export function buildScopeDiagnostics(input: {
   patterns: readonly string[];

@@ -99,6 +99,19 @@ describe("selectClassifierModels", () => {
     );
   });
 
+  it("skips classifier endpoints whose circuit is open", () => {
+    const selected = selectClassifierModels([
+      snapshot("openai-codex", "gpt-6-luna", { circuitOpen: "provider circuit open after quota" }),
+      snapshot("anthropic", "claude-haiku-5-5"),
+      snapshot("anthropic", "claude-sonnet-5-5", { circuitOpen: "endpoint circuit open after timeout" }),
+      snapshot("github-copilot", "claude-sonnet-5.5"),
+    ]);
+    assert.deepEqual(
+      selected.primary.map(({ model }) => `${model.provider}/${model.id}`),
+      ["anthropic/claude-haiku-5-5", "github-copilot/claude-sonnet-5.5"],
+    );
+  });
+
   it("offers current Sonnet as an independent secondary before legacy Sonnet", () => {
     const models = [
       snapshot("openai-codex", "gpt-6-luna"),
