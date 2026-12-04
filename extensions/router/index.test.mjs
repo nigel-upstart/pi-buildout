@@ -6633,7 +6633,7 @@ describe("routerExtension", () => {
         };
       }
 
-      async function probedRoute({ path, now, sessionId, probe, mode = "active" }) {
+      async function probedRoute({ path, now, sessionId, probe, mode = "active", telemetry, prepareTurn = true }) {
         const result = await runAdapterTurn({
           classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
           classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
@@ -6644,6 +6644,8 @@ describe("routerExtension", () => {
           circuitStatePath: path,
           now,
           probe,
+          telemetry,
+          prepareTurn,
         });
         return { result, decision: result.events.findLast(({ kind }) => kind === "route_decision") };
       }
@@ -6765,6 +6767,145 @@ describe("routerExtension", () => {
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(harness.calls.length, 0);
         assert.equal(shadow.result.events.filter(({ kind }) => kind === "health_probe").length, 0);
+      });
+
+      it("skips background probes when the shared lease cannot be committed", async () => {
+        const record = { ...openEndpoint("openai-codex", "gpt-6-sol"), state: "half_open" };
+        const path = await circuitFile([record]);
+        const lock = `${path}.lock`;
+        const harness = probeHarness(async () => ({ stopReason: "error", errorMessage: "Invalid request" }));
+        const { result } = await probedRoute({
+          path,
+          now: () => T0 + 60_000,
+          sessionId: "probe-lock-unavailable",
+          probe: harness.probe,
+          prepareTurn: false,
+        });
+        const route = (args) => result.commands.get("route").handler(args, result.ctx);
+        await mkdir(lock);
+        try {
+          await startTask(result);
+          // The list refresh queues behind the attempted claim.
+          await route("circuits");
+        } finally {
+          await rm(lock, { recursive: true, force: true });
+        }
+        assert.equal(harness.calls.length, 0);
+        // Force a later write and verify the failed claim was not replayed alongside it.
+        await route("circuits trip anthropic 5");
+        assert.equal(
+          (await readCircuitFile(path)).find(({ modelId }) => modelId === record.modelId).probeLeaseUntil,
+          undefined,
+        );
+      });
+
+      it("starts the lease after waiting for the shared lock", async () => {
+        const path = await circuitFile([{ ...openEndpoint("openai-codex", "gpt-6-sol"), state: "half_open" }]);
+        const lock = `${path}.lock`;
+        let now = T0 + 60_000;
+        const transport = deferred();
+        const harness = probeHarness(() => transport.promise);
+        const { result } = await probedRoute({
+          path,
+          now: () => now,
+          sessionId: "probe-lock-wait",
+          probe: harness.probe,
+          prepareTurn: false,
+          telemetry: ({ events }) => ({
+            append: async (event) => {
+              events.push(event);
+              if (event.kind !== "boundary") return;
+              now += 35_000;
+              await rm(lock, { recursive: true, force: true });
+            },
+            read: async () => [],
+          }),
+        });
+        await mkdir(lock);
+        try {
+          await startTask(result);
+          await waitForReview(() => harness.calls.length === 1);
+          assert.equal((await readCircuitFile(path))[0].probeLeaseUntil, now + 30_000);
+        } finally {
+          transport.resolve({ stopReason: "stop" });
+          await rm(lock, { recursive: true, force: true });
+        }
+        await harness.settled;
+      });
+
+      it("invalidates a pending probe across off and re-enable", async () => {
+        const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
+        const transport = deferred();
+        const harness = probeHarness(() => transport.promise);
+        const { result } = await probedRoute({
+          path,
+          now: () => T0,
+          sessionId: "probe-off",
+          probe: harness.probe,
+          prepareTurn: false,
+        });
+        const route = (args) => result.commands.get("route").handler(args, result.ctx);
+        const pending = route("circuits probe openai-codex/gpt-6-sol");
+        await waitForReview(() => harness.calls.length === 1);
+        await route("off");
+        await route("active");
+        transport.resolve({ stopReason: "stop" });
+        await pending;
+        assert.equal(harness.calls[0].options.signal.aborted, true);
+        assert.equal((await readCircuitFile(path))[0].state, "open");
+        assert.equal(
+          result.events.some(({ kind }) => kind === "health_probe"),
+          false,
+        );
+        await route("circuits probe openai-codex/gpt-6-sol");
+        assert.equal(harness.calls[1].options.signal.aborted, false);
+        assert.equal((await readCircuitFile(path))[0].state, "closed");
+      });
+
+      it("stops reading the old session context when a probe telemetry append settles after shutdown", async () => {
+        const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
+        const appending = deferred();
+        const releaseAppend = deferred();
+        const harness = probeHarness(async () => ({ stopReason: "stop" }));
+        const { result } = await probedRoute({
+          path,
+          now: () => T0,
+          sessionId: "probe-old-session",
+          probe: harness.probe,
+          prepareTurn: false,
+          telemetry: ({ events }) => ({
+            append: async (event) => {
+              events.push(event);
+              if (event.kind !== "health_probe") return;
+              appending.resolve();
+              await releaseAppend.promise;
+            },
+            read: async () => [],
+          }),
+        });
+        const { ctx, hooks } = result;
+        const pending = result.commands.get("route").handler("circuits probe openai-codex/gpt-6-sol", ctx);
+        await appending.promise;
+        await hooks.get("session_shutdown")({ reason: "reload" }, ctx);
+        await hooks.get("session_start")(
+          { reason: "reload" },
+          {
+            ...ctx,
+            sessionManager: { ...ctx.sessionManager, getSessionId: () => "probe-replacement-session" },
+          },
+        );
+        let staleReads = 0;
+        ctx.sessionManager.getSessionId = () => {
+          staleReads++;
+          throw new Error("session ended");
+        };
+        releaseAppend.resolve();
+        await pending;
+        assert.equal(staleReads, 0);
+        assert.equal(
+          result.notifications.some(({ message }) => message.includes("Router telemetry failed")),
+          false,
+        );
       });
 
       it("lets an operator inspect, trip, probe, and reset circuits", async () => {

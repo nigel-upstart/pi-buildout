@@ -964,7 +964,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   async function persistCircuitMutation(
     apply: CircuitMutation,
     current: () => boolean,
-    options: { bufferUnchanged: boolean } = { bufferUnchanged: true },
+    options: { bufferUnchanged?: boolean; requireCommit?: boolean } = {},
   ): Promise<CircuitTransition[]> {
     if (!current()) return [];
     const mutations = [...pendingCircuitMutations, { apply, reported: [] }];
@@ -989,14 +989,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       circuits = committed.store;
       pendingCircuitMutations = [];
       return committed.transitions;
-    } catch {
+    } catch (error) {
+      // An exclusive claim only grants ownership when it reaches the shared store.
+      if (options.requireCommit) throw error;
       if (!current()) return [];
       // Retain unwritten observations, never copies of previously persisted records. Bound the
       // backlog if breaker storage remains unavailable for a long-running session.
       const update = apply(circuits);
       // A cooldown advance that changed nothing locally carries no observation; buffering it would
       // only push real outcomes out of the bounded backlog.
-      if (!options.bufferUnchanged && update.store === circuits && !update.transitions.length) return [];
+      if (options.bufferUnchanged === false && update.store === circuits && !update.transitions.length) return [];
       circuits = update.store;
       pendingCircuitMutations = [...pendingCircuitMutations, { apply, reported: update.transitions }].slice(
         -pendingCircuitLimit,
@@ -1015,8 +1017,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   }
 
   async function refreshRoutingCircuits(ctx: ExtensionContext, superseded: () => boolean): Promise<void> {
-    const current = () => !superseded() && leaseOwner.state.mode !== "off";
     const generation = sessionGeneration;
+    const current = () => generation === sessionGeneration && !superseded() && leaseOwner.state.mode !== "off";
     const transitions = await enqueueCircuitWork(async () => {
       if (!current()) return [];
       await refreshCircuits();
@@ -1025,9 +1027,19 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       if (!pendingCircuitMutations.length && !advanceCircuits(circuits, now).transitions.length) return [];
       return persistCircuitMutation((store) => advanceCircuits(store, now), current, { bufferUnchanged: false });
     });
-    if (generation !== sessionGeneration) return;
-    for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+    await recordCircuitTransitions(ctx, transitions, current);
     if (current()) startHealthProbeSweep(ctx);
+  }
+
+  async function recordCircuitTransitions(
+    ctx: ExtensionContext,
+    transitions: CircuitTransition[],
+    current: () => boolean,
+  ): Promise<void> {
+    for (const transition of transitions) {
+      if (!current()) return;
+      await recordCircuitTransition(ctx, transition);
+    }
   }
 
   /** Availability transitions use their own telemetry kind so they never mix with task-quality evidence. */
@@ -1055,10 +1067,15 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     );
   }
 
-  // Background probes are cancelled together at session shutdown. A cancelled probe produces no
-  // health evidence, and its lease simply expires.
+  // Probes are cancelled together on router off or session shutdown. Their leases simply expire.
   let healthProbeCancel = new AbortController();
-  const healthProbesInFlight = new Set<string>();
+  let healthProbesInFlight = new Set<string>();
+
+  function cancelHealthProbes(): void {
+    healthProbeCancel.abort();
+    healthProbeCancel = new AbortController();
+    healthProbesInFlight = new Set();
+  }
 
   /**
    * Starts bounded health probes for half-open circuits without delaying the routing turn that
@@ -1096,30 +1113,29 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     trigger: "background" | "operator",
   ): Promise<HealthProbeResult | undefined> {
     const generation = sessionGeneration;
-    const current = () => generation === sessionGeneration;
     const cancel = healthProbeCancel.signal;
+    const current = () => generation === sessionGeneration && !cancel.aborted;
+    const inFlight = healthProbesInFlight;
     const provider = circuit.provider;
     // Local de-duplication is per provider, matching the sweep's one-probe-per-provider bound.
-    if (trigger === "background") healthProbesInFlight.add(provider);
+    if (trigger === "background") inFlight.add(provider);
     try {
+      const claim: { expiresAt?: number } = {};
       if (trigger === "background") {
-        const claim = { claimed: false };
-        const claimedAt = clock();
-        const transitions = await enqueueCircuitWork(async () => {
-          await refreshCircuits();
-          return persistCircuitMutation(
+        const transitions = await enqueueCircuitWork(() =>
+          persistCircuitMutation(
             (store) => {
-              const update = claimHealthProbe(store, circuit, claimedAt, healthProbeConfig.leaseMs);
-              claim.claimed = update.claimed;
+              const now = clock();
+              const update = claimHealthProbe(store, circuit, now, healthProbeConfig.leaseMs);
+              if (update.claimed) claim.expiresAt = update.leaseUntil;
               return update;
             },
             current,
-            { bufferUnchanged: false },
-          );
-        });
-        if (!current()) return undefined;
-        for (const transition of transitions) await recordCircuitTransition(ctx, transition);
-        if (!claim.claimed) return undefined;
+            { requireCommit: true },
+          ),
+        );
+        await recordCircuitTransitions(ctx, transitions, current);
+        if (!current() || claim.expiresAt === undefined) return undefined;
       }
       const result = await runHealthProbe({
         modelRegistry: ctx.modelRegistry,
@@ -1127,6 +1143,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         modelId,
         cancel,
         config: healthProbeConfig,
+        ...(claim.expiresAt === undefined ? {} : { leaseExpiresAt: claim.expiresAt }),
         ...(options.healthProbeComplete ? { complete: options.healthProbeComplete } : {}),
         now: clock,
       });
@@ -1157,14 +1174,15 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         },
         { provider, modelId },
       );
-      for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+      await recordCircuitTransitions(ctx, transitions, current);
+      if (!current()) return undefined;
       options.onHealthProbeSettled?.({ provider, modelId, result });
       return result;
     } catch {
       // Probes are best-effort and must never disturb routing.
       return undefined;
     } finally {
-      if (trigger === "background") healthProbesInFlight.delete(provider);
+      if (trigger === "background") inFlight.delete(provider);
     }
   }
 
@@ -3080,8 +3098,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
 
   pi.on("session_shutdown", async (event, ctx) => {
     sessionGeneration++;
-    healthProbeCancel.abort();
-    healthProbeCancel = new AbortController();
+    cancelHealthProbes();
     // Session replacement retains this extension instance; drop its context and session-local discovery evidence.
     discoveryOwner = undefined;
     discovery.reset();
@@ -4143,6 +4160,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     const current = () => generation === sessionGeneration;
     if (action === undefined || action === "list") {
       await enqueueCircuitWork(refreshCircuits);
+      if (!current()) return;
       const now = clock();
       const header = `probes=${healthProbesEnabled ? "on" : "off"} admission=${circuitAdmission().mode}`;
       const rows = inspectCircuits(circuits, now).map((row) => {
@@ -4186,7 +4204,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         await refreshCircuits();
         return persistCircuitMutation(apply, current);
       });
-      for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+      await recordCircuitTransitions(ctx, transitions, current);
+      if (!current()) return;
       const label = target === "all" ? "all circuits" : circuitTargetLabel(target);
       const opened = transitions.find((transition) => transition.to === "open")?.openedUntil;
       ctx.ui.notify(
@@ -4259,6 +4278,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         // off-mode bypass and execute guards now refuse, nor miss ones re-enabling makes valid.
         syncRouterTools();
         if (command === "off") {
+          cancelHealthProbes();
           // Off is an immediate adapter bypass, not merely a promise to skip the next classification.
           // Discard turn-local routing work and hide lease-only tools so neither a pending decision nor
           // a persisted safety lifecycle can affect ordinary Pi behavior while the router is dormant.

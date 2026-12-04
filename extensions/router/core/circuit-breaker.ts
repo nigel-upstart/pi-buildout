@@ -420,15 +420,16 @@ export function claimHealthProbe(
   target: CircuitTarget,
   now: number,
   leaseMs: number,
-): CircuitUpdate & { claimed: boolean } {
+): CircuitUpdate & ({ claimed: true; leaseUntil: number } | { claimed: false }) {
   const advanced = advanceCircuits(store, now);
   const key = targetKey(target);
   const record = advanced.store.get(key);
   if (!record || effectiveState(record, now) !== "half_open") return { ...advanced, claimed: false };
   if (record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil) return { ...advanced, claimed: false };
+  const leaseUntil = now + Math.max(1, leaseMs);
   const next = new Map(advanced.store);
-  next.set(key, { ...record, probeLeaseUntil: now + Math.max(1, leaseMs) });
-  return { store: next, transitions: advanced.transitions, claimed: true };
+  next.set(key, { ...record, probeLeaseUntil: leaseUntil });
+  return { store: next, transitions: advanced.transitions, claimed: true, leaseUntil };
 }
 
 /**

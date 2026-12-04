@@ -82,6 +82,26 @@ describe("runHealthProbe", () => {
     assert.ok(result.latencyMs < 5_000);
   });
 
+  it("skips dispatch when credential resolution leaves too little time on the shared lease", async () => {
+    let now = 0;
+    const result = await runHealthProbe({
+      modelRegistry: {
+        ...registry(),
+        getApiKeyAndHeaders: async () => {
+          now = 21_000;
+          return { ok: true };
+        },
+      },
+      provider: model.provider,
+      modelId: model.id,
+      leaseExpiresAt: 30_000,
+      now: () => now,
+      complete: async () => assert.fail("remaining lease is shorter than the transport deadline"),
+    });
+    assert.equal(result.kind, "inconclusive");
+    assert.equal(result.remoteState, "not_sent");
+  });
+
   it("produces no health evidence when the caller cancels, and never reports remote cancellation", async () => {
     const calls = [];
     const cancel = new AbortController();

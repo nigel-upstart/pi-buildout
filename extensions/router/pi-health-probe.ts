@@ -28,6 +28,8 @@ export async function runHealthProbe(input: {
   modelId: string;
   cancel?: AbortSignal;
   config?: HealthProbeConfig;
+  /** Shared lease expiry for background probes. The transport deadline must fit within it. */
+  leaseExpiresAt?: number;
   complete?: HealthProbeComplete;
   now?: () => number;
 }): Promise<HealthProbeResult> {
@@ -46,7 +48,13 @@ export async function runHealthProbe(input: {
   if (!model) return unsent("unavailable");
   const auth = await input.modelRegistry.getApiKeyAndHeaders(model);
   if (!auth.ok) return unsent("unavailable");
-  if (input.cancel?.aborted) return unsent("cancelled");
+  // Credential resolution can wait on a refresh. Check the lease immediately before dispatch.
+  if (
+    input.cancel?.aborted ||
+    (input.leaseExpiresAt !== undefined && now() + config.deadlineMs > input.leaseExpiresAt)
+  ) {
+    return unsent("cancelled");
+  }
 
   const controller = new AbortController();
   let deadlineExpired = false;
