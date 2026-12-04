@@ -292,6 +292,8 @@ export async function runClassifierInvocation<T>(input: {
         resetStageTimer(input.stageTimeoutMs);
       }
       tracked.set(key, existing);
+    } else if (observation.state === "progress") {
+      tracked.set(key, { ...existing, ...sanitizeFailureDiagnostics(observation) });
     } else {
       const provider = telemetryIdentifier(observation.provider);
       const modelId = telemetryIdentifier(observation.modelId);

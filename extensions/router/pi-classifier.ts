@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { completeSimple, validateToolArguments } from "@earendil-works/pi-ai/compat";
 import type { Api, Model, Tool } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -22,6 +23,7 @@ import {
   ClassifierCandidatesError,
   ClassifierEndpointError,
   classifierFailureOf,
+  MAX_CLASSIFIER_CANDIDATE_OUTCOMES,
 } from "./core/classifier-failure.ts";
 import type { ClassifierCandidateOutcome } from "./core/classifier-failure.ts";
 import { TaskFeaturesSchema } from "./core/features.ts";
@@ -223,32 +225,54 @@ export function transportFromCandidates(
     // text-free record that telemetry may persist.
     const failures: string[] = [];
     const outcomes: ClassifierCandidateOutcome[] = [];
+    const { signal, onCancelledCandidates } = request;
+    const reportCancellation = (snapshot: ClassifierCandidateOutcome[]) => {
+      try {
+        onCancelledCandidates?.(snapshot);
+      } catch {
+        // Diagnostics must never replace the original cancellation.
+      }
+    };
     for (const candidate of candidates) {
+      signal?.throwIfAborted();
       const started = performance.now();
       const identity = { provider: candidate.model.provider, modelId: candidate.model.id };
+      // The router snapshots telemetry as soon as abort returns, even if the provider is still
+      // pending. Reserve a slot for the active endpoint so it survives the telemetry cap.
+      const abortListener =
+        signal &&
+        addAbortListener(signal, () => {
+          reportCancellation([
+            ...outcomes.slice(0, MAX_CLASSIFIER_CANDIDATE_OUTCOMES - 1),
+            {
+              ...identity,
+              outcome: "failure",
+              category: classifierCancellationCategory(undefined, signal),
+              latencyMs: Math.round(performance.now() - started),
+            },
+          ]);
+        });
       try {
         const result = await call(candidate, request);
+        signal?.throwIfAborted();
         outcomes.push({ ...identity, outcome: "success", latencyMs: Math.round(performance.now() - started) });
         return { ...result, candidates: outcomes };
       } catch (error) {
-        const cancelled = request.signal?.aborted === true || isClassifierCancellationError(error);
+        if (signal?.aborted) throw error; // The abort listener already reported the active endpoint.
+        const cancelled = isClassifierCancellationError(error);
         outcomes.push({
           ...identity,
           outcome: "failure",
-          ...(cancelled
-            ? { category: classifierCancellationCategory(error, request.signal) }
-            : classifierFailureOf(error)),
+          ...(cancelled ? { category: classifierCancellationCategory(error) } : classifierFailureOf(error)),
           latencyMs: Math.round(performance.now() - started),
         });
         if (cancelled) {
-          try {
-            request.onCancelledCandidates?.(outcomes);
-          } catch {
-            // Diagnostics must never replace the caller's original cancellation.
-          }
+          reportCancellation(outcomes);
           throw error;
         }
         failures.push(`${candidateLabel(candidate)}: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        abortListener?.[Symbol.dispose]();
       }
     }
     throw new ClassifierCandidatesError(
