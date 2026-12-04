@@ -18,7 +18,7 @@
  * therefore records the remote state as `unknown`, never `cancelled`. That is acceptable only
  * because a probe is stateless: no session identifier, no continuation state, no prompt caching.
  */
-import { classifyAvailabilitySignal } from "./circuit-breaker.ts";
+import { circuitVerdict, classifyAvailabilitySignal } from "./circuit-breaker.ts";
 import type { CircuitFailureSignal, CircuitRecord, CircuitStore } from "./circuit-breaker.ts";
 
 const MINUTE_MS = 60_000;
@@ -185,10 +185,10 @@ export type HealthProbeTarget = { provider: string; modelId: string; scope: Circ
 
 /**
  * Chooses which half-open circuits a background sweep probes, oldest cooldown expiry first, at most
- * `maxProbes`. An endpoint circuit is probed on its own endpoint; a provider circuit on its first
- * listed endpoint whose own circuit is not open. Only endpoints in `endpoints` (the operator's scope)
- * are probed, a circuit whose probe lease is still held elsewhere is skipped, and each provider is
- * probed at most once per sweep.
+ * `maxProbes`. An endpoint circuit is probed on its own endpoint and a provider circuit on its first
+ * eligible endpoint. Both circuits must be past any open cooldown. Only endpoints in `endpoints`
+ * (the operator's scope) are probed, a circuit whose probe lease is still held elsewhere is skipped,
+ * and each provider is probed at most once per sweep.
  */
 export function selectHealthProbeTargets(
   halfOpen: readonly CircuitRecord[],
@@ -199,22 +199,16 @@ export function selectHealthProbeTargets(
 ): HealthProbeTarget[] {
   const targets: HealthProbeTarget[] = [];
   const providers = new Set<string>();
-  const inScope = (provider: string, modelId: string) =>
-    endpoints.some((endpoint) => endpoint.provider === provider && endpoint.modelId === modelId);
   for (const record of halfOpen) {
     if (targets.length >= Math.max(0, Math.floor(maxProbes))) break;
     if (providers.has(record.provider)) continue;
     if (record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil) continue;
-    let modelId: string | undefined;
-    if (record.scope === "endpoint") {
-      if (record.modelId !== undefined && inScope(record.provider, record.modelId)) modelId = record.modelId;
-    } else {
-      modelId = endpoints.find((endpoint) => {
-        if (endpoint.provider !== record.provider) return false;
-        const own = store.get(`endpoint:${endpoint.provider}/${endpoint.modelId}`);
-        return own?.state !== "open" || (own.openedUntil !== undefined && now >= own.openedUntil);
-      })?.modelId;
-    }
+    const modelId = endpoints.find(
+      (endpoint) =>
+        endpoint.provider === record.provider &&
+        (record.scope === "provider" || record.modelId === endpoint.modelId) &&
+        circuitVerdict(store, endpoint.provider, endpoint.modelId, now).usable,
+    )?.modelId;
     if (modelId === undefined) continue;
     providers.add(record.provider);
     targets.push({ provider: record.provider, modelId, scope: record.scope });

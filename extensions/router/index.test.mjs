@@ -6859,6 +6859,49 @@ describe("routerExtension", () => {
         await harness.settled;
       });
 
+      it("rechecks the provider cooldown under the lock before claiming an endpoint probe", async () => {
+        const endpoint = { ...openEndpoint("openai-codex", "gpt-6-sol"), state: "half_open" };
+        const provider = {
+          scope: "provider",
+          provider: endpoint.provider,
+          state: "open",
+          consecutiveFailures: 2,
+          tripCount: 1,
+          openedUntil: T0 + 5 * 60_000,
+          updatedAt: T0 + 60_000,
+          lastSignal: "auth",
+        };
+        const path = await circuitFile([endpoint]);
+        const lock = `${path}.lock`;
+        const harness = probeHarness(async () => ({ stopReason: "stop" }));
+        const { result } = await probedRoute({
+          path,
+          now: () => T0 + 60_000,
+          sessionId: "probe-provider-open-under-lock",
+          probe: harness.probe,
+          prepareTurn: false,
+          telemetry: ({ events }) => ({
+            append: async (event) => {
+              events.push(event);
+              if (event.kind !== "boundary") return;
+              await writeFile(path, JSON.stringify({ schemaVersion: 1, records: [endpoint, provider] }));
+              await rm(lock, { recursive: true, force: true });
+            },
+            read: async () => [],
+          }),
+        });
+        await mkdir(lock);
+        try {
+          await startTask(result);
+          // This read waits for the queued probe claim.
+          await result.commands.get("route").handler("circuits", result.ctx);
+          assert.equal(harness.calls.length, 0);
+          assert.deepEqual(await readCircuitFile(path), [endpoint, provider]);
+        } finally {
+          await rm(lock, { recursive: true, force: true });
+        }
+      });
+
       it("invalidates a pending probe across off and re-enable", async () => {
         const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
         const transport = deferred();
@@ -7041,6 +7084,45 @@ describe("routerExtension", () => {
           assert.equal(last().type, "warning", invalid);
           assert.match(last().message, /^Usage: \/route circuits/);
         }
+      });
+
+      it("reports a persistence error and never replays uncommitted operator trips or resets", async () => {
+        const endpoint = openEndpoint("openai-codex", "gpt-6-sol");
+        const path = await circuitFile([endpoint]);
+        const before = await readFile(path, "utf8");
+        const lock = `${path}.lock`;
+        const result = await runAdapterTurn({
+          models: standardRoutingModels(),
+          mode: "active",
+          sessionId: "operator-shared-write-failure",
+          circuitStatePath: path,
+          now: () => T0 + 1_000,
+          prepareTurn: false,
+        });
+        const route = (args) => result.commands.get("route").handler(args, result.ctx);
+
+        await mkdir(lock);
+        try {
+          await route("circuits trip anthropic 5");
+          await route("circuits reset openai-codex");
+          assert.equal(await readFile(path, "utf8"), before);
+          assert.deepEqual(
+            result.notifications.slice(-2).map(({ type, message }) => [type, message]),
+            [
+              ["warning", "Could not trip anthropic: shared circuit state could not be saved"],
+              ["warning", "Could not reset openai-codex: shared circuit state could not be saved"],
+            ],
+          );
+          assert.equal(result.events.filter(({ kind }) => kind === "circuit_transition").length, 0);
+        } finally {
+          await rm(lock, { recursive: true, force: true });
+        }
+
+        await route("circuits trip openai 5");
+        assert.deepEqual((await readCircuitFile(path)).map(({ provider }) => provider).sort(), [
+          "openai",
+          "openai-codex",
+        ]);
       });
     });
   });

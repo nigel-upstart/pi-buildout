@@ -991,7 +991,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       pendingCircuitMutations = [];
       return committed.transitions;
     } catch (error) {
-      // An exclusive claim only grants ownership when it reaches the shared store.
+      // Exclusive claims and operator commands take effect only in the shared store.
       if (options.requireCommit) throw error;
       if (!current()) return [];
       // Retain unwritten observations, never copies of previously persisted records. Bound the
@@ -1133,6 +1133,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
           persistCircuitMutation(
             (store) => {
               const now = clock();
+              if (!circuitVerdict(store, provider, modelId, now).usable) return { store, transitions: [] };
               const update = claimHealthProbe(store, circuit, now, healthProbeConfig.leaseMs);
               if (update.claimed) claim.expiresAt = update.leaseUntil;
               return update;
@@ -4209,13 +4210,17 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         }
         apply = (store) => tripCircuit(store, target, now, minutes * 60_000);
       }
-      const transitions = await enqueueCircuitWork(async () => {
-        await refreshCircuits();
-        return persistCircuitMutation(apply, current);
-      });
+      const label = target === "all" ? "all circuits" : circuitTargetLabel(target);
+      let transitions: CircuitTransition[];
+      try {
+        transitions = await enqueueCircuitWork(() => persistCircuitMutation(apply, current, { requireCommit: true }));
+      } catch {
+        if (current())
+          ctx.ui.notify(`Could not ${action} ${label}: shared circuit state could not be saved`, "warning");
+        return;
+      }
       await recordCircuitTransitions(ctx, transitions, current);
       if (!current()) return;
-      const label = target === "all" ? "all circuits" : circuitTargetLabel(target);
       const opened = transitions.find((transition) => transition.to === "open")?.openedUntil;
       ctx.ui.notify(
         action === "reset"

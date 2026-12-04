@@ -263,8 +263,9 @@ outcome mapping, probe lease, and operator controls are the router's own; no ada
 
 The same Pi revision (`faac585884ae2c013a6b1400f3e9e77f10b34bac`) was used to inspect the output-limit fields exposed by
 the streaming adapters' `onPayload` hook. The OpenAI Responses adapter can omit `max_output_tokens` for ChatGPT sign-in
-or model compatibility, and custom sampling values can override it. The router validates the adapter-built limit before
-dispatch without overriding authentication, compatibility, or sampling behavior.
+or model compatibility. Its payload builder and `dist/api/simple-options.js` also show that model and thinking-level
+sampling maps can override request fields. The router omits both maps from the probe's model copy and validates the
+adapter-built output limit before dispatch. Authentication and compatibility handling stay with the adapter.
 
 No Pi code, issue prose, or documentation prose was copied or modified.
 

@@ -21,6 +21,16 @@ function answered(stopReason = "stop") {
   return { role: "assistant", content: [{ type: "text", text: "OK" }], stopReason };
 }
 
+const responsesModel = {
+  provider: "openai",
+  id: "test-responses",
+  api: "openai-responses",
+  baseUrl: "https://api.openai.com/v1",
+  input: ["text"],
+  contextWindow: 100_000,
+  maxTokens: 10_000,
+};
+
 /** A provider call that never answers and settles only when its signal aborts, as adapters do. */
 function hanging(calls) {
   return (requestModel, context, options) => {
@@ -47,7 +57,7 @@ describe("runHealthProbe", () => {
     assert.equal(result.kind, "healthy");
     assert.equal(calls.length, 1);
     const [{ requestModel, context, options }] = calls;
-    assert.equal(requestModel, model);
+    assert.deepEqual(requestModel, model);
     assert.deepEqual(context, {
       messages: [{ role: "user", content: [{ type: "text", text: HEALTH_PROBE_PROMPT }], timestamp: 1 }],
     });
@@ -200,15 +210,6 @@ describe("runHealthProbe", () => {
     const fetch = t.mock.method(globalThis, "fetch", () => {
       return Response.json({ error: { message: "synthetic bad request" } }, { status: 400 });
     });
-    const responsesModel = {
-      provider: "openai",
-      id: "test-responses",
-      api: "openai-responses",
-      baseUrl: "https://api.openai.com/v1",
-      input: ["text"],
-      contextWindow: 100_000,
-      maxTokens: 10_000,
-    };
     for (const { endpoint, auth, label } of [
       {
         endpoint: responsesModel,
@@ -219,11 +220,6 @@ describe("runHealthProbe", () => {
         endpoint: { ...responsesModel, compat: { supportsMaxOutputTokens: false } },
         auth: { ok: true, apiKey: "sk-test" },
         label: "disabled output cap",
-      },
-      {
-        endpoint: { ...responsesModel, samplingParams: { max_output_tokens: 200 } },
-        auth: { ok: true, apiKey: "sk-test" },
-        label: "sampling override",
       },
     ]) {
       const result = await runHealthProbe({
@@ -246,6 +242,45 @@ describe("runHealthProbe", () => {
     assert.equal(fetch.mock.callCount(), 1);
     const [, request] = fetch.mock.calls[0].arguments;
     assert.equal(JSON.parse(request.body).max_output_tokens, DEFAULT_HEALTH_PROBE_CONFIG.maxTokens);
+  });
+
+  it("keeps registry sampling overrides out of actual Responses probe payloads", async (t) => {
+    const fetch = t.mock.method(globalThis, "fetch", () => {
+      return Response.json({ error: { message: "synthetic bad request" } }, { status: 400 });
+    });
+    const overrides = {
+      input: "custom input",
+      instructions: "custom instructions",
+      tools: [{ type: "web_search" }],
+      metadata: { source: "custom metadata" },
+      previous_response_id: "resp_previous",
+      store: true,
+    };
+    for (const override of [{ samplingParams: overrides }, { samplingParamsByThinkingLevel: { off: overrides } }]) {
+      const endpoint = { ...responsesModel, ...override };
+      await runHealthProbe({
+        modelRegistry: {
+          find: () => endpoint,
+          getApiKeyAndHeaders: async (authModel) => {
+            assert.equal(authModel, endpoint);
+            return { ok: true, apiKey: "sk-test" };
+          },
+        },
+        provider: endpoint.provider,
+        modelId: endpoint.id,
+      });
+      const [, request] = fetch.mock.calls.at(-1).arguments;
+      const payload = JSON.parse(request.body);
+      assert.deepEqual(payload, {
+        model: endpoint.id,
+        input: [{ role: "user", content: [{ type: "input_text", text: HEALTH_PROBE_PROMPT }] }],
+        stream: true,
+        store: false,
+        max_output_tokens: DEFAULT_HEALTH_PROBE_CONFIG.maxTokens,
+      });
+      assert.deepEqual(endpoint, { ...responsesModel, ...override });
+    }
+    assert.equal(fetch.mock.callCount(), 2);
   });
 
   it("classifies a thrown transport error", async () => {

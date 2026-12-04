@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { claimHealthProbe, halfOpenCircuits, tripCircuit } from "./circuit-breaker.ts";
+import { claimHealthProbe, halfOpenCircuits, recordCircuitFailure, tripCircuit } from "./circuit-breaker.ts";
 import {
   ADAPTER_TIMEOUT_SEMANTICS,
   adapterTimeoutSemantics,
@@ -173,6 +173,22 @@ describe("probe target selection", () => {
     ).store;
     store = claimHealthProbe(store, { provider: "anthropic", modelId: "claude-opus-5-5" }, T0, 30_000).store;
     assert.deepEqual(selectHealthProbeTargets(halfOpenCircuits(store, T0), scoped, store, T0 + 1, 1), []);
+  });
+
+  it("waits for provider cooldowns before probing half-open endpoints", () => {
+    const endpoint = scoped[0];
+    for (const [signal, cooldown] of [
+      ["auth", 5 * MINUTE],
+      ["quota", 15 * MINUTE],
+    ]) {
+      let store = tripCircuit(new Map(), endpoint, T0, MINUTE).store;
+      for (let count = 0; count < 2; count++) {
+        store = recordCircuitFailure(store, { ...endpoint, signal, now: T0 }).store;
+      }
+      const targetsAt = (now) => selectHealthProbeTargets(halfOpenCircuits(store, now), scoped, store, now, 1);
+      assert.deepEqual(targetsAt(T0 + cooldown - 1), [], signal);
+      assert.deepEqual(targetsAt(T0 + cooldown), [{ ...endpoint, scope: "endpoint" }], signal);
+    }
   });
 
   it("probes a provider circuit on a scoped endpoint whose own circuit is not open", () => {

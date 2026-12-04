@@ -106,7 +106,11 @@ export async function runHealthProbe(input: {
       return unsent("cancelled");
     }
 
-    const requestModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
+    // Pi applies registry sampling overrides last, so they can replace the probe's content and state.
+    const requestModel = { ...model };
+    if (auth.baseUrl) requestModel.baseUrl = auth.baseUrl;
+    delete requestModel.samplingParams;
+    delete requestModel.samplingParamsByThinkingLevel;
     dispatched = true;
     const response = await Promise.race([
       (input.complete ?? completeSimple)(requestModel, buildHealthProbeContext(timestamp), {
