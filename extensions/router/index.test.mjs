@@ -6780,6 +6780,81 @@ describe("routerExtension", () => {
         assert.notDeepEqual(still.decision.data.selection, winner);
       });
 
+      for (const scenario of ["first success", "later success", "operator trip", "quota trip", "reset"]) {
+        it(`settles a pending endpoint probe after a sibling success (${scenario})`, async () => {
+          const endpoint = openEndpoint("openai-codex", "gpt-6-sol");
+          const siblingModel = "gpt-5.6-terra";
+          const path = await circuitFile([endpoint]);
+          let now = T0 + 59_000;
+          const sibling = await runAdapterTurn({
+            models: standardRoutingModels(),
+            circuitStatePath: path,
+            now: () => now,
+            sessionId: `sibling-${scenario}`,
+            prepareTurn: false,
+          });
+          const siblingResponse = async (status, stopReason, errorMessage) => {
+            sibling.hooks.get("after_provider_response")({ status, headers: {} });
+            await sibling.hooks.get("message_end")(
+              {
+                message: {
+                  role: "assistant",
+                  provider: endpoint.provider,
+                  model: siblingModel,
+                  stopReason,
+                  errorMessage,
+                },
+              },
+              sibling.ctx,
+            );
+          };
+          startAgentRun(sibling);
+          if (scenario === "later success") await siblingResponse(200, "stop");
+
+          now += 1_000;
+          const transport = deferred();
+          const harness = probeHarness(async (options) => {
+            await transport.promise;
+            await options.onResponse({ status: 503, headers: {} });
+            return { stopReason: "error", errorMessage: "upstream unavailable" };
+          });
+          await probedRoute({ path, now: () => now, sessionId: `probe-${scenario}`, probe: harness.probe });
+          await waitForReview(() => harness.calls.length === 1);
+          const claimed = (await readCircuitFile(path)).find(({ modelId }) => modelId === endpoint.modelId);
+          assert.equal(claimed.probeLeaseUntil, now + 30_000);
+
+          now += 1_000;
+          const route = (args) => sibling.commands.get("route").handler(args, sibling.ctx);
+          if (scenario === "operator trip") await route(`circuits trip ${endpoint.provider} 5`);
+          if (scenario === "quota trip") {
+            await siblingResponse(429, "error", "Codex error: The usage limit has been reached");
+            assert.equal((await readCircuitFile(path)).find(({ scope }) => scope === "provider").state, "open");
+          }
+          if (scenario === "reset") await route(`circuits reset ${endpoint.provider}`);
+          await siblingResponse(200, "stop");
+          const beforeProbeResult = await readCircuitFile(path);
+          const provider = beforeProbeResult.find(({ scope }) => scope === "provider");
+          assert.equal(provider.lastSuccessAt, now);
+          assert.equal(provider.state, "closed");
+          assert.equal(beforeProbeResult.find(({ modelId }) => modelId === siblingModel).state, "closed");
+
+          now += 1_000;
+          transport.resolve();
+          assert.equal((await harness.settled).result.kind, "unhealthy");
+          const afterProbeResult = await readCircuitFile(path);
+          if (scenario === "first success" || scenario === "later success") {
+            const record = afterProbeResult.find(({ modelId }) => modelId === endpoint.modelId);
+            assert.deepEqual([record.state, record.tripCount, record.openedUntil], ["open", 2, now + 120_000]);
+            assert.deepEqual(
+              afterProbeResult.find(({ scope }) => scope === "provider"),
+              provider,
+            );
+          } else {
+            assert.deepEqual(afterProbeResult, beforeProbeResult);
+          }
+        });
+      }
+
       for (const writer of ["a local endpoint", "an external provider"]) {
         it(`preserves ${writer} trip made while a background probe is pending`, async () => {
           const endpoint = openEndpoint("openai-codex", "gpt-6-sol");
@@ -6819,9 +6894,11 @@ describe("routerExtension", () => {
           const tripped = await readCircuitFile(path);
           assert.equal(tripped.find(({ state }) => state === "open").openedUntil, now + 300_000);
           if (writer === "an external provider") {
+            const { probeLeaseId, ...halfOpen } = claimed;
+            assert.ok(probeLeaseId);
             assert.deepEqual(
               tripped.find(({ scope }) => scope === "endpoint"),
-              claimed,
+              halfOpen,
             );
           }
 

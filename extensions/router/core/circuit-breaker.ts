@@ -286,7 +286,10 @@ export function recordCircuitFailure(
     input.cause ?? "observed",
   );
   next.set(key, record);
-  if (transition) transitions.push(transition);
+  if (transition) {
+    transitions.push(transition);
+    if (scope === "provider") revokeEndpointProbeClaims(next, input.provider);
+  }
   return { store: pruneCircuits(next, input.now, config), transitions };
 }
 
@@ -372,6 +375,20 @@ function circuitsForEndpoint(store: CircuitStore, provider: string, modelId: str
   return [store.get(providerKey(provider)), store.get(endpointKey(provider, modelId))];
 }
 
+/** Discard pending endpoint results after a provider trip, retaining the lease deadline to prevent overlapping probes. */
+function revokeEndpointProbeClaims(store: Map<string, CircuitRecord>, provider: string): void {
+  for (const [key, record] of store) {
+    if (record.scope !== "endpoint" || record.provider !== provider || record.probeLeaseId === undefined) continue;
+    const endpoint = { ...record };
+    delete endpoint.probeLeaseId;
+    store.set(key, endpoint);
+  }
+}
+
+function isHealthyProviderRecord(record: CircuitRecord | undefined): boolean {
+  return record?.state === "closed" && record.consecutiveFailures === 0 && record.lastSuccessAt === record.updatedAt;
+}
+
 /** Whether router selection may use an endpoint. A provider circuit covers every endpoint it serves. */
 export function circuitVerdict(
   store: CircuitStore,
@@ -419,7 +436,7 @@ function matchesTarget(record: CircuitRecord, target: CircuitTarget | "all"): bo
 
 export type HealthProbeClaim = {
   expiresAt: number;
-  matches(store: CircuitStore, now: number): boolean;
+  matches(store: CircuitStore, now: number, signal?: CircuitFailureSignal): boolean;
 };
 
 /**
@@ -444,17 +461,27 @@ export function claimHealthProbe(
   next.set(key, { ...record, probeLeaseUntil: expiresAt, probeLeaseId: probe.leaseId });
   const { provider } = target;
   const { modelId } = probe;
-  const claimedRecords = circuitsForEndpoint(next, provider, modelId);
+  const [claimedProvider, claimedEndpoint] = circuitsForEndpoint(next, provider, modelId);
   return {
     store: next,
     transitions: advanced.transitions,
     claimed: true,
     claim: {
       expiresAt,
-      // Probe outcomes can update either circuit. Compare both records, including the lease ID,
-      // under the result transaction's lock.
-      matches: (latest, checkedAt) =>
-        checkedAt < expiresAt && isDeepStrictEqual(circuitsForEndpoint(latest, provider, modelId), claimedRecords),
+      matches: (latest, checkedAt, signal) => {
+        if (checkedAt >= expiresAt) return false;
+        const [currentProvider, currentEndpoint] = circuitsForEndpoint(latest, provider, modelId);
+        if (!isDeepStrictEqual(currentEndpoint, claimedEndpoint)) return false;
+        if (isDeepStrictEqual(currentProvider, claimedProvider)) return true;
+        // An endpoint result can survive a sibling success while the provider remains healthy.
+        // Provider trips revoke endpoint claim IDs and provider resets remove the endpoint records.
+        return (
+          target.modelId !== undefined &&
+          (signal === undefined || signalScope(signal) === "endpoint") &&
+          (claimedProvider === undefined || isHealthyProviderRecord(claimedProvider)) &&
+          isHealthyProviderRecord(currentProvider)
+        );
+      },
     },
   };
 }
@@ -509,6 +536,7 @@ export function tripCircuit(
   };
   const next = new Map(store);
   next.set(key, record);
+  if (record.scope === "provider") revokeEndpointProbeClaims(next, target.provider);
   return { store: pruneCircuits(next, now, config), transitions: [transitionOf(record, from, now, "operator")] };
 }
 

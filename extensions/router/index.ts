@@ -1160,18 +1160,18 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
       });
       if (!current()) return undefined;
       const now = clock();
+      const signal = result.kind === "unhealthy" ? result.signal : undefined;
       let apply: CircuitMutation | undefined;
       if (result.kind === "healthy") {
         apply = (store) => recordCircuitSuccess(store, { provider, modelId, now, cause: "probe" });
-      } else if (result.kind === "unhealthy") {
-        const signal = result.signal;
+      } else if (signal !== undefined) {
         apply = (store) => recordCircuitFailure(store, { provider, modelId, signal, now, cause: "probe" });
       }
       const transitions = apply
         ? await enqueueCircuitWork(() => {
             if (!claim) return persistCircuitMutation(apply, current);
             return persistCircuitMutation(
-              (store) => (claim.matches(store, clock()) ? apply(store) : { store, transitions: [] }),
+              (store) => (claim.matches(store, clock(), signal) ? apply(store) : { store, transitions: [] }),
               current,
               { requireCommit: true },
             );
