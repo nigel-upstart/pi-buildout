@@ -254,6 +254,13 @@ dependency [`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-l
 public asynchronous API to serialize circuit-state writes. The router uses its own state format, transitions, and
 recovery logic; Pi's transport and cache warming implementations are outside the router's scope.
 
+For active health recovery (nigel-upstart/pi-buildout#54), the same published `@earendil-works/pi-ai` `1.6.0` adapter
+modules (`dist/api/*.js`, `dist/utils/provider-retry.js`, and the `StreamOptions` and `ApiProvider` declarations) were
+read to record how each streaming adapter applies `timeoutMs`, `maxRetries`, `websocketConnectTimeoutMs`, and the abort
+signal, and that remote cancellation exists only as best-effort `cancelDeferred` for deferred handles. The router's
+probe calls only the public `completeSimple` API with those documented options. The adapter table, probe request,
+outcome mapping, probe lease, and operator controls are the router's own; no adapter behavior was patched or copied.
+
 No Pi code, issue prose, or documentation prose was copied or modified.
 
 ### Pi host contract canary

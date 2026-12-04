@@ -12,11 +12,26 @@ import { conservativeFeatures, isCodeBuilder } from "./core/features.ts";
 import {
   advanceCircuits,
   circuitVerdict,
+  claimHealthProbe,
   classifyAvailabilitySignal,
+  halfOpenCircuits,
+  inspectCircuits,
   recordCircuitFailure,
   recordCircuitSuccess,
+  resetCircuits,
+  tripCircuit,
 } from "./core/circuit-breaker.ts";
-import type { CircuitStore, CircuitTransition, CircuitUpdate } from "./core/circuit-breaker.ts";
+import type {
+  CircuitAdmission,
+  CircuitStore,
+  CircuitTarget,
+  CircuitTransition,
+  CircuitUpdate,
+} from "./core/circuit-breaker.ts";
+import { DEFAULT_HEALTH_PROBE_CONFIG, selectHealthProbeTargets } from "./core/health-probe.ts";
+import type { HealthProbeConfig } from "./core/health-probe.ts";
+import { runHealthProbe } from "./pi-health-probe.ts";
+import type { HealthProbeComplete, HealthProbeResult } from "./pi-health-probe.ts";
 import { isProviderSkipError, resolveFallback } from "./core/fallback.ts";
 import type { FailureKind } from "./core/fallback.ts";
 import {
@@ -312,6 +327,8 @@ export function routeChoicesForNewLease(
 // `secondaryReconciliationPolicy.secondaryDeadlineMs` (defaulted in `core/reconciliation.ts`). Changing this
 // value does not change the background reconciliation budget, and vice versa.
 export const CLASSIFICATION_STAGE_TIMEOUT_MS = 15_000;
+/** `/route circuits trip` duration without an explicit minutes argument; bounded by the max cooldown. */
+const DEFAULT_OPERATOR_TRIP_MINUTES = 15;
 
 /**
  * Name the stage that consumed the budget when the router knows it.
@@ -446,6 +463,17 @@ type RouterExtensionOptions = {
   circuitStatePath?: string;
   /** Unwritten circuit observations kept while the state file is unavailable; tests lower it. */
   circuitBacklogLimit?: number;
+  /**
+   * Background health probes for half-open circuits. Defaults to on unless
+   * `PI_ROUTER_CIRCUIT_PROBES=off`; off keeps passive re-admission.
+   */
+  healthProbes?: boolean;
+  /** Probe bounds; tests shorten the deadline and grace window. */
+  healthProbeConfig?: Partial<HealthProbeConfig>;
+  /** Provider call used by probes; tests replace it to observe the exact probe request. */
+  healthProbeComplete?: HealthProbeComplete;
+  /** Called after each probe outcome is recorded, so tests can await background probes. */
+  onHealthProbeSettled?: (probe: { provider: string; modelId: string; result: HealthProbeResult }) => void;
 };
 
 export function supportsRouterPiVersion(version: string): boolean {
@@ -482,9 +510,21 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
   let pendingCircuitMutations: PendingCircuitMutation[] = [];
   const clock = options.now ?? Date.now;
   const circuitPath = options.circuitStatePath ?? circuitStatePath(getAgentDir());
-  const circuitView = (): { store: CircuitStore; now: number } => ({ store: circuits, now: clock() });
+  const healthProbesEnabled = options.healthProbes ?? process.env.PI_ROUTER_CIRCUIT_PROBES !== "off";
+  const healthProbeConfig: HealthProbeConfig = { ...DEFAULT_HEALTH_PROBE_CONFIG, ...options.healthProbeConfig };
+  // Probes run, and gate re-admission, only while routing is active: shadow mode never changes the
+  // model, so it keeps passive half-open admission and sends no probe traffic.
+  const circuitAdmission = (): CircuitAdmission =>
+    healthProbesEnabled && leaseOwner.state.mode === "active"
+      ? { mode: "probe", graceMs: healthProbeConfig.admissionGraceMs }
+      : { mode: "passive" };
+  const circuitView = (): { store: CircuitStore; now: number; admission: CircuitAdmission } => ({
+    store: circuits,
+    now: clock(),
+    admission: circuitAdmission(),
+  });
   const circuitExcluded = (choice: Pick<RouteChoice, "provider" | "modelId">): boolean =>
-    !circuitVerdict(circuits, choice.provider, choice.modelId, clock()).usable;
+    !circuitVerdict(circuits, choice.provider, choice.modelId, clock(), circuitAdmission()).usable;
   const telemetry =
     options.telemetry ??
     new JsonlTelemetryStore(
@@ -987,6 +1027,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     });
     if (generation !== sessionGeneration) return;
     for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+    if (current()) startHealthProbeSweep(ctx);
   }
 
   /** Availability transitions use their own telemetry kind so they never mix with task-quality evidence. */
@@ -1005,12 +1046,126 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
         ...(transition.openedUntil === undefined
           ? {}
           : { openedUntil: new Date(transition.openedUntil).toISOString() }),
+        ...(transition.cause === undefined ? {} : { cause: transition.cause }),
       },
       {
         provider: transition.provider,
         ...(transition.modelId === undefined ? {} : { modelId: transition.modelId }),
       },
     );
+  }
+
+  // Background probes are cancelled together at session shutdown. A cancelled probe produces no
+  // health evidence, and its lease simply expires.
+  let healthProbeCancel = new AbortController();
+  const healthProbesInFlight = new Set<string>();
+
+  /**
+   * Starts bounded health probes for half-open circuits without delaying the routing turn that
+   * triggered the sweep. The turn already excludes circuits awaiting a probe; a successful probe
+   * re-admits its endpoint from the next routing decision on.
+   */
+  function startHealthProbeSweep(ctx: ExtensionContext): void {
+    if (!healthProbesEnabled || leaseOwner.state.mode !== "active") return;
+    const now = clock();
+    const pending = halfOpenCircuits(circuits, now).filter((record) => !healthProbesInFlight.has(record.provider));
+    const budget = healthProbeConfig.maxProbesPerSweep - healthProbesInFlight.size;
+    if (!pending.length || budget <= 0) return;
+    // Only endpoints the operator scoped in and Pi can authenticate are probed.
+    const endpoints = buildRegistrySnapshot(ctx, scope)
+      .filter((model) => model.available)
+      .map((model) => ({ provider: model.provider, modelId: model.modelId }));
+    for (const target of selectHealthProbeTargets(pending, endpoints, circuits, now, budget)) {
+      const circuit: CircuitTarget =
+        target.scope === "provider"
+          ? { provider: target.provider }
+          : { provider: target.provider, modelId: target.modelId };
+      void probeCircuit(ctx, circuit, target.modelId, "background");
+    }
+  }
+
+  /**
+   * Runs one probe and records its outcome as circuit evidence. A background probe first claims the
+   * circuit's cross-process lease and does nothing if another process holds it; an operator probe
+   * runs unconditionally. Returns undefined when the probe did not run.
+   */
+  async function probeCircuit(
+    ctx: ExtensionContext,
+    circuit: CircuitTarget,
+    modelId: string,
+    trigger: "background" | "operator",
+  ): Promise<HealthProbeResult | undefined> {
+    const generation = sessionGeneration;
+    const current = () => generation === sessionGeneration;
+    const cancel = healthProbeCancel.signal;
+    const provider = circuit.provider;
+    // Local de-duplication is per provider, matching the sweep's one-probe-per-provider bound.
+    if (trigger === "background") healthProbesInFlight.add(provider);
+    try {
+      if (trigger === "background") {
+        const claim = { claimed: false };
+        const claimedAt = clock();
+        const transitions = await enqueueCircuitWork(async () => {
+          await refreshCircuits();
+          return persistCircuitMutation(
+            (store) => {
+              const update = claimHealthProbe(store, circuit, claimedAt, healthProbeConfig.leaseMs);
+              claim.claimed = update.claimed;
+              return update;
+            },
+            current,
+            { bufferUnchanged: false },
+          );
+        });
+        if (!current()) return undefined;
+        for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+        if (!claim.claimed) return undefined;
+      }
+      const result = await runHealthProbe({
+        modelRegistry: ctx.modelRegistry,
+        provider,
+        modelId,
+        cancel,
+        config: healthProbeConfig,
+        ...(options.healthProbeComplete ? { complete: options.healthProbeComplete } : {}),
+        now: clock,
+      });
+      if (!current()) return undefined;
+      const now = clock();
+      let apply: CircuitMutation | undefined;
+      if (result.kind === "healthy") {
+        apply = (store) => recordCircuitSuccess(store, { provider, modelId, now, cause: "probe" });
+      } else if (result.kind === "unhealthy") {
+        const signal = result.signal;
+        apply = (store) => recordCircuitFailure(store, { provider, modelId, signal, now, cause: "probe" });
+      }
+      const transitions = apply ? await enqueueCircuitWork(() => persistCircuitMutation(apply, current)) : [];
+      if (!current()) return undefined;
+      // Probe telemetry is bounded identity, outcome, and timing only; no provider text is kept.
+      await record(
+        ctx,
+        "health_probe",
+        {
+          trigger,
+          scope: circuit.modelId === undefined ? "provider" : "endpoint",
+          outcome: result.kind,
+          ...(result.kind === "unhealthy" ? { signal: result.signal } : {}),
+          ...(result.kind === "inconclusive" ? { reason: result.reason } : {}),
+          remoteState: result.remoteState,
+          latencyMs: result.latencyMs,
+          deadlineMs: healthProbeConfig.deadlineMs,
+        },
+        { provider, modelId },
+      );
+      for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+      options.onHealthProbeSettled?.({ provider, modelId, result });
+      return result;
+    } catch {
+      // Probes are best-effort and must never disturb routing.
+      return undefined;
+    } finally {
+      if (trigger === "background") healthProbesInFlight.delete(provider);
+    }
   }
 
   async function recordClassifierInvocation(
@@ -2925,6 +3080,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
 
   pi.on("session_shutdown", async (event, ctx) => {
     sessionGeneration++;
+    healthProbeCancel.abort();
+    healthProbeCancel = new AbortController();
     // Session replacement retains this extension instance; drop its context and session-local discovery evidence.
     discoveryOwner = undefined;
     discovery.reset();
@@ -3964,8 +4121,107 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
     }
   });
 
+  /** `provider` or `provider/model`; a model ID may itself contain `/` (gateway paths). */
+  function parseCircuitTarget(value: string | undefined): CircuitTarget | undefined {
+    if (!value) return undefined;
+    const slash = value.indexOf("/");
+    if (slash === 0 || slash === value.length - 1) return undefined;
+    return slash < 0 ? { provider: value } : { provider: value.slice(0, slash), modelId: value.slice(slash + 1) };
+  }
+
+  function circuitTargetLabel(target: CircuitTarget): string {
+    return target.modelId === undefined ? target.provider : `${target.provider}/${target.modelId}`;
+  }
+
+  const CIRCUITS_USAGE =
+    "Usage: /route circuits [reset <provider|provider/model|all> | trip <provider|provider/model> [minutes] | probe <provider/model>]";
+
+  /** Operator controls for cross-lease circuits: inspect, reset, trip, and probe on demand. */
+  async function handleCircuitsCommand(argv: string[], ctx: ExtensionContext): Promise<void> {
+    const [action, rawTarget, rawMinutes] = argv.filter(Boolean);
+    const generation = sessionGeneration;
+    const current = () => generation === sessionGeneration;
+    if (action === undefined || action === "list") {
+      await enqueueCircuitWork(refreshCircuits);
+      const now = clock();
+      const header = `probes=${healthProbesEnabled ? "on" : "off"} admission=${circuitAdmission().mode}`;
+      const rows = inspectCircuits(circuits, now).map((row) => {
+        const name = row.modelId === undefined ? row.provider : `${row.provider}/${row.modelId}`;
+        const until =
+          row.state === "open" && row.openedUntil !== undefined
+            ? ` until ${new Date(row.openedUntil).toISOString()}`
+            : "";
+        const signal = row.lastSignal === undefined ? "" : ` last=${row.lastSignal}`;
+        const probe = row.probeLeaseUntil === undefined ? "" : " probing";
+        return `${row.scope} ${name}: ${row.state}${until}${signal} failures=${String(row.consecutiveFailures)} trips=${String(row.tripCount)}${probe}`;
+      });
+      ctx.ui.notify(
+        [header, ...(rows.length ? rows : ["No circuit records; every endpoint is closed"])].join("\n"),
+        "info",
+      );
+      return;
+    }
+    // `all` is only a reset target; it is never parsed as a provider name.
+    const target =
+      rawTarget === "all" ? (action === "reset" ? ("all" as const) : undefined) : parseCircuitTarget(rawTarget);
+    if (!target) {
+      ctx.ui.notify(CIRCUITS_USAGE, "warning");
+      return;
+    }
+    if (action === "reset" || action === "trip") {
+      let apply: CircuitMutation;
+      const now = clock();
+      if (action === "reset") {
+        apply = (store) => resetCircuits(store, target, now);
+      } else {
+        const minutes = rawMinutes === undefined ? DEFAULT_OPERATOR_TRIP_MINUTES : Number(rawMinutes);
+        if (target === "all" || !Number.isFinite(minutes) || minutes <= 0) {
+          // Unreachable for `all` (rejected above); kept so the type narrows to one circuit.
+          ctx.ui.notify(CIRCUITS_USAGE, "warning");
+          return;
+        }
+        apply = (store) => tripCircuit(store, target, now, minutes * 60_000);
+      }
+      const transitions = await enqueueCircuitWork(async () => {
+        await refreshCircuits();
+        return persistCircuitMutation(apply, current);
+      });
+      for (const transition of transitions) await recordCircuitTransition(ctx, transition);
+      const label = target === "all" ? "all circuits" : circuitTargetLabel(target);
+      const opened = transitions.find((transition) => transition.to === "open")?.openedUntil;
+      ctx.ui.notify(
+        action === "reset"
+          ? `Reset ${label}; ${String(transitions.length)} circuit(s) closed`
+          : `Tripped ${label}${opened === undefined ? "" : ` until ${new Date(opened).toISOString()}`}`,
+        "info",
+      );
+      return;
+    }
+    if (action === "probe" && target !== "all" && target.modelId !== undefined) {
+      if (!ctx.modelRegistry.find(target.provider, target.modelId)) {
+        ctx.ui.notify(`No registry endpoint ${circuitTargetLabel(target)}`, "warning");
+        return;
+      }
+      const result = await probeCircuit(ctx, target, target.modelId, "operator");
+      if (!result) return;
+      const detail =
+        result.kind === "unhealthy"
+          ? ` (${result.signal})`
+          : result.kind === "inconclusive"
+            ? ` (${result.reason})`
+            : "";
+      ctx.ui.notify(
+        `Health probe ${circuitTargetLabel(target)}: ${result.kind}${detail} in ${String(result.latencyMs)}ms; remote state ${result.remoteState}`,
+        result.kind === "healthy" ? "info" : "warning",
+      );
+      return;
+    }
+    ctx.ui.notify(CIRCUITS_USAGE, "warning");
+  }
+
   pi.registerCommand("route", {
-    description: "Show model-router mode or scope diagnostics; record outcomes or trigger deterministic fallback",
+    description:
+      "Show model-router mode or scope diagnostics; inspect, reset, trip, or probe circuits; record outcomes or trigger deterministic fallback",
     handler: async (args, ctx) => {
       const [command, value] = args.trim().split(/\s+/, 2);
       if (command === "active" || command === "shadow" || command === "off") {
@@ -4060,6 +4316,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterExtensi
           ...(lastRoute.decision ? { latestRouteExclusions: lastRoute.decision.exclusions } : {}),
         });
         ctx.ui.notify(renderScopeDiagnostics(diagnostics), "info");
+        return;
+      }
+      if (command === "circuits") {
+        await handleCircuitsCommand(args.trim().split(/\s+/).slice(1), ctx);
         return;
       }
       if (command === "reset") {

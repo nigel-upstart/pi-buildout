@@ -64,6 +64,8 @@ function routerExtension(pi, options) {
     );
   return routerExtensionImpl(pi, {
     reviewRunner: { start: () => ({ result: new Promise(() => {}), cancel() {} }) },
+    // Health probes send provider requests; tests opt in with an injected transport.
+    healthProbes: false,
     ...options,
   });
 }
@@ -786,6 +788,7 @@ async function runAdapterTurn({
   circuitStatePath,
   circuitBacklogLimit,
   now,
+  probe,
 }) {
   const hooks = new Map();
   const commands = new Map();
@@ -852,6 +855,7 @@ async function runAdapterTurn({
       getAll: () => registryModels,
       getAvailable: () => registryModels,
       find: (provider, id) => registryModels.find((model) => model.provider === provider && model.id === id),
+      getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "synthetic-test-key" }),
     },
     sessionManager: { getBranch: () => branch, getSessionId: () => sessionId },
     getContextUsage: () => contextUsage,
@@ -876,6 +880,14 @@ async function runAdapterTurn({
     ...(circuitStatePath ? { circuitStatePath } : {}),
     ...(circuitBacklogLimit ? { circuitBacklogLimit } : {}),
     ...(now ? { now } : {}),
+    ...(probe
+      ? {
+          healthProbes: true,
+          healthProbeComplete: probe.complete,
+          ...(probe.config ? { healthProbeConfig: probe.config } : {}),
+          onHealthProbeSettled: probe.onSettled,
+        }
+      : {}),
   });
   // Pi stays busy through agent_end. Settlement or preparation of a new run releases the old forced prompt.
   for (const event of ["agent_start", "agent_settled", "before_agent_start"]) {
@@ -6596,6 +6608,225 @@ describe("routerExtension", () => {
       // The in-lease fallback still runs, but the same endpoint at lower effort is not circuit-excluded.
       assert.equal(fixture.latestLease().selected.modelId, "gpt-6-sol");
       assert.equal(fixture.latestLease().selected.effort, "medium");
+    });
+
+    describe("active health recovery", () => {
+      const PROMPT = "Implement one bounded repository change";
+
+      /** A probe transport that records each request and resolves `settled` after the outcome is recorded. */
+      function probeHarness(respond) {
+        const calls = [];
+        let settle;
+        const settled = new Promise((resolve) => {
+          settle = resolve;
+        });
+        return {
+          calls,
+          settled,
+          probe: {
+            complete: async (model, context, options) => {
+              calls.push({ model, context, options });
+              return respond(options);
+            },
+            onSettled: (outcome) => settle(outcome),
+          },
+        };
+      }
+
+      async function probedRoute({ path, now, sessionId, probe, mode = "active" }) {
+        const result = await runAdapterTurn({
+          classifyPrimaryTask: async () => primaryClassificationResult({ confidence: 0.95 }),
+          classifySecondaryTask: async () => classificationResult(2, { confidence: 0.95 }),
+          models: standardRoutingModels(),
+          mode,
+          prompt: PROMPT,
+          sessionId,
+          circuitStatePath: path,
+          now,
+          probe,
+        });
+        return { result, decision: result.events.findLast(({ kind }) => kind === "route_decision") };
+      }
+
+      it("holds a half-open endpoint for a synthetic probe and re-admits it only after the probe succeeds", async () => {
+        const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "probe-baseline" });
+        const winner = baseline.decision.data.selection;
+        const winnerKey = `${winner.provider}/${winner.modelId}`;
+        const path = await circuitFile([openEndpoint(winner.provider, winner.modelId)]);
+        const harness = probeHarness(async () => ({
+          role: "assistant",
+          content: [{ type: "text", text: "OK" }],
+          stopReason: "stop",
+        }));
+
+        const held = await probedRoute({
+          path,
+          now: () => T0 + 60_000,
+          sessionId: "probe-held",
+          probe: harness.probe,
+        });
+        // The routing turn does not wait for the probe, and does not admit the untested endpoint.
+        assert.notEqual(`${held.decision.data.selection.provider}/${held.decision.data.selection.modelId}`, winnerKey);
+        assert.deepEqual(
+          held.decision.data.exclusions.filter(({ candidate }) => candidate === winnerKey),
+          [{ candidate: winnerKey, code: "circuit_open", detail: "endpoint circuit half-open awaiting health probe" }],
+        );
+
+        const outcome = await harness.settled;
+        assert.deepEqual(
+          [outcome.provider, outcome.modelId, outcome.result.kind],
+          [winner.provider, winner.modelId, "healthy"],
+        );
+        assert.equal(harness.calls.length, 1, "one bounded probe per sweep");
+        const [{ context, options }] = harness.calls;
+        assert.deepEqual(
+          context.messages.map(({ content }) => content),
+          [[{ type: "text", text: "Health check. Reply with exactly: OK" }]],
+        );
+        const sent = JSON.stringify(context);
+        for (const content of [PROMPT, "system", "/repo"]) {
+          assert.equal(sent.includes(content), false, `probe must not carry ${content}`);
+        }
+        assert.equal(options.maxRetries, 0);
+        assert.equal("sessionId" in options, false);
+
+        const [record] = await readCircuitFile(path);
+        assert.equal(record.state, "closed");
+        assert.equal(record.probeLeaseUntil, undefined);
+        const probeEvent = held.result.events.find(({ kind }) => kind === "health_probe");
+        assert.deepEqual(probeEvent.data, {
+          trigger: "background",
+          scope: "endpoint",
+          outcome: "healthy",
+          remoteState: "answered",
+          latencyMs: probeEvent.data.latencyMs,
+          deadlineMs: 10_000,
+        });
+        assert.equal(JSON.stringify(probeEvent).includes(PROMPT), false);
+        assert.deepEqual(
+          held.result.events
+            .filter(({ kind }) => kind === "circuit_transition")
+            .map(({ data }) => [data.from, data.to, data.cause]),
+          [
+            ["open", "half_open", "cooldown"],
+            ["half_open", "closed", "probe"],
+          ],
+        );
+
+        // The next routing decision re-admits the endpoint, and nothing is left to probe.
+        const readmitted = await probedRoute({
+          path,
+          now: () => T0 + 61_000,
+          sessionId: "probe-readmitted",
+          probe: harness.probe,
+        });
+        assert.deepEqual(readmitted.decision.data.selection, winner);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(harness.calls.length, 1);
+      });
+
+      it("re-opens with backoff when the probe fails, keeping the endpoint out of routing", async () => {
+        const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "probe-fail-base" });
+        const winner = baseline.decision.data.selection;
+        const path = await circuitFile([openEndpoint(winner.provider, winner.modelId)]);
+        const harness = probeHarness(async (options) => {
+          await options.onResponse({ status: 503, headers: {} });
+          return { role: "assistant", content: [], stopReason: "error", errorMessage: "upstream unavailable" };
+        });
+        const held = await probedRoute({ path, now: () => T0 + 60_000, sessionId: "probe-fail", probe: harness.probe });
+        const outcome = await harness.settled;
+        assert.equal(outcome.result.kind, "unhealthy");
+        const [record] = await readCircuitFile(path);
+        assert.deepEqual([record.state, record.tripCount, record.openedUntil], ["open", 2, T0 + 60_000 + 120_000]);
+        const probeEvent = held.result.events.find(({ kind }) => kind === "health_probe");
+        assert.deepEqual([probeEvent.data.outcome, probeEvent.data.signal], ["unhealthy", "server_error"]);
+        assert.equal(JSON.stringify(probeEvent).includes("upstream unavailable"), false, "no provider text is kept");
+
+        const still = await freshRoute({
+          circuitStatePath: path,
+          now: () => T0 + 90_000,
+          sessionId: "probe-fail-next",
+        });
+        assert.notDeepEqual(still.decision.data.selection, winner);
+      });
+
+      it("sends no probe traffic in shadow mode and keeps passive half-open admission there", async () => {
+        const baseline = await freshRoute({ circuitStatePath: await circuitFile(), sessionId: "probe-shadow-base" });
+        const winner = baseline.decision.data.selection;
+        const path = await circuitFile([openEndpoint(winner.provider, winner.modelId)]);
+        const harness = probeHarness(async () => assert.fail("shadow mode must not probe"));
+        const shadow = await probedRoute({
+          path,
+          now: () => T0 + 60_000,
+          sessionId: "probe-shadow",
+          probe: harness.probe,
+          mode: "shadow",
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(harness.calls.length, 0);
+        assert.equal(shadow.result.events.filter(({ kind }) => kind === "health_probe").length, 0);
+      });
+
+      it("lets an operator inspect, trip, probe, and reset circuits", async () => {
+        const path = await circuitFile([openEndpoint("openai-codex", "gpt-6-sol")]);
+        const harness = probeHarness(async () => ({ role: "assistant", content: [], stopReason: "stop" }));
+        const result = await runAdapterTurn({
+          models: standardRoutingModels(),
+          mode: "active",
+          sessionId: "probe-operator",
+          circuitStatePath: path,
+          now: () => T0 + 1_000,
+          prepareTurn: false,
+          probe: harness.probe,
+        });
+        const route = (args) => result.commands.get("route").handler(args, result.ctx);
+        const last = () => result.notifications.at(-1);
+
+        await route("circuits");
+        assert.equal(
+          last().message,
+          [
+            "probes=on admission=probe",
+            "endpoint openai-codex/gpt-6-sol: open until 2026-12-01T12:01:00.000Z last=server_error failures=3 trips=1",
+          ].join("\n"),
+        );
+
+        await route("circuits trip anthropic 5");
+        assert.equal(last().message, "Tripped anthropic until 2026-12-01T12:05:01.000Z");
+        const tripped = await readCircuitFile(path);
+        assert.deepEqual(
+          tripped.map(({ scope, provider, state }) => [scope, provider, state]),
+          [
+            ["endpoint", "openai-codex", "open"],
+            ["provider", "anthropic", "open"],
+          ],
+        );
+        const operatorTransition = result.events.findLast(({ kind }) => kind === "circuit_transition");
+        assert.deepEqual([operatorTransition.provider, operatorTransition.data.cause], ["anthropic", "operator"]);
+
+        // An operator probe runs on demand, even on a still-open circuit, and its success is evidence.
+        await route("circuits probe openai-codex/gpt-6-sol");
+        assert.match(last().message, /^Health probe openai-codex\/gpt-6-sol: healthy in \d+ms; remote state answered$/);
+        assert.equal(harness.calls.length, 1);
+        assert.equal(result.events.findLast(({ kind }) => kind === "health_probe").data.trigger, "operator");
+        assert.equal((await readCircuitFile(path)).find(({ provider }) => provider === "openai-codex").state, "closed");
+
+        await route("circuits reset all");
+        assert.equal(last().message, "Reset all circuits; 1 circuit(s) closed");
+        assert.deepEqual(await readCircuitFile(path), []);
+
+        for (const invalid of [
+          "circuits trip",
+          "circuits trip anthropic -1",
+          "circuits trip all",
+          "circuits probe anthropic",
+          "circuits bogus x",
+        ]) {
+          await route(invalid);
+          assert.equal(last().type, "warning", invalid);
+          assert.match(last().message, /^Usage: \/route circuits/);
+        }
+      });
     });
   });
 

@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { DEFAULT_HEALTH_PROBE_CONFIG, HEALTH_PROBE_PROMPT } from "./core/health-probe.ts";
+import { runHealthProbe } from "./pi-health-probe.ts";
+
+const model = {
+  provider: "anthropic",
+  id: "claude-opus-5-5",
+  api: "anthropic-messages",
+  baseUrl: "https://api.anthropic.invalid",
+};
+
+function registry({ auth = { ok: true, apiKey: "synthetic-test-key" } } = {}) {
+  return {
+    find: (provider, id) => (provider === model.provider && id === model.id ? model : undefined),
+    getApiKeyAndHeaders: async () => auth,
+  };
+}
+
+function answered(stopReason = "stop") {
+  return { role: "assistant", content: [{ type: "text", text: "OK" }], stopReason };
+}
+
+/** A provider call that never answers and settles only when its signal aborts, as adapters do. */
+function hanging(calls) {
+  return (requestModel, context, options) => {
+    calls.push({ requestModel, context, options });
+    return new Promise((resolve) => {
+      options.signal.addEventListener("abort", () => resolve({ ...answered("aborted"), errorMessage: "aborted" }));
+    });
+  };
+}
+
+describe("runHealthProbe", () => {
+  it("sends only the constant probe text, with no session, metadata, tools, or retries", async () => {
+    const calls = [];
+    const result = await runHealthProbe({
+      modelRegistry: registry(),
+      provider: model.provider,
+      modelId: model.id,
+      now: () => 1,
+      complete: async (requestModel, context, options) => {
+        calls.push({ requestModel, context, options });
+        return answered();
+      },
+    });
+    assert.equal(result.kind, "healthy");
+    assert.equal(calls.length, 1);
+    const [{ requestModel, context, options }] = calls;
+    assert.equal(requestModel, model);
+    assert.deepEqual(context, {
+      messages: [{ role: "user", content: [{ type: "text", text: HEALTH_PROBE_PROMPT }], timestamp: 1 }],
+    });
+    // Every text field the provider could receive is the constant probe prompt.
+    const strings = [];
+    JSON.stringify(context, (_key, value) => {
+      if (typeof value === "string" && !["user", "text"].includes(value)) strings.push(value);
+      return value;
+    });
+    assert.deepEqual(strings, [HEALTH_PROBE_PROMPT]);
+    assert.equal(options.maxRetries, 0);
+    assert.equal(options.timeoutMs, DEFAULT_HEALTH_PROBE_CONFIG.deadlineMs);
+    assert.equal(options.cacheRetention, "none");
+    assert.equal(options.disableContinuation, true);
+    assert.equal(options.apiKey, "synthetic-test-key");
+    for (const field of ["sessionId", "metadata", "telemetry", "onPayload"]) assert.equal(field in options, false);
+  });
+
+  it("enforces the router deadline itself and reports a timeout with unknown remote state", async () => {
+    const calls = [];
+    const result = await runHealthProbe({
+      modelRegistry: registry(),
+      provider: model.provider,
+      modelId: model.id,
+      config: { ...DEFAULT_HEALTH_PROBE_CONFIG, deadlineMs: 20 },
+      complete: hanging(calls),
+    });
+    assert.equal(calls[0].options.signal.aborted, true, "the router deadline aborted the request");
+    assert.equal(result.kind, "unhealthy");
+    assert.equal(result.signal, "timeout");
+    assert.equal(result.remoteState, "unknown");
+    assert.ok(result.latencyMs < 5_000);
+  });
+
+  it("produces no health evidence when the caller cancels, and never reports remote cancellation", async () => {
+    const calls = [];
+    const cancel = new AbortController();
+    const pending = runHealthProbe({
+      modelRegistry: registry(),
+      provider: model.provider,
+      modelId: model.id,
+      cancel: cancel.signal,
+      complete: hanging(calls),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    cancel.abort();
+    const result = await pending;
+    assert.deepEqual(
+      { kind: result.kind, reason: result.reason, remoteState: result.remoteState },
+      {
+        kind: "inconclusive",
+        reason: "cancelled",
+        remoteState: "unknown",
+      },
+    );
+    assert.equal(calls[0].options.signal.aborted, true);
+  });
+
+  it("classifies an HTTP failure from the observed response status", async () => {
+    const result = await runHealthProbe({
+      modelRegistry: registry(),
+      provider: model.provider,
+      modelId: model.id,
+      complete: async (_model, _context, options) => {
+        await options.onResponse({ status: 529, headers: {} }, model);
+        return { ...answered("error"), errorMessage: "provider said no" };
+      },
+    });
+    assert.deepEqual({ kind: result.kind, signal: result.signal }, { kind: "unhealthy", signal: "server_error" });
+  });
+
+  it("classifies a thrown transport error", async () => {
+    const result = await runHealthProbe({
+      modelRegistry: registry(),
+      provider: model.provider,
+      modelId: model.id,
+      complete: async () => {
+        throw new Error("fetch failed: ECONNREFUSED");
+      },
+    });
+    assert.deepEqual(
+      { kind: result.kind, signal: result.signal, remoteState: result.remoteState },
+      {
+        kind: "unhealthy",
+        signal: "transport",
+        remoteState: "unknown",
+      },
+    );
+  });
+
+  it("sends nothing when the endpoint or its credentials are unavailable, or when already cancelled", async () => {
+    const never = async () => assert.fail("no request may be sent");
+    const cancelled = new AbortController();
+    cancelled.abort();
+    for (const input of [
+      { modelRegistry: registry(), provider: "missing", modelId: "model", reason: "unavailable" },
+      { modelRegistry: registry({ auth: { ok: false, error: "no key" } }), ...model, reason: "unavailable" },
+      { modelRegistry: registry(), ...model, cancel: cancelled.signal, reason: "cancelled" },
+    ]) {
+      const result = await runHealthProbe({
+        modelRegistry: input.modelRegistry,
+        provider: input.provider,
+        modelId: input.modelId ?? input.id,
+        ...(input.cancel ? { cancel: input.cancel } : {}),
+        complete: never,
+      });
+      assert.deepEqual(
+        { kind: result.kind, reason: result.reason, remoteState: result.remoteState },
+        {
+          kind: "inconclusive",
+          reason: input.reason,
+          remoteState: "not_sent",
+        },
+      );
+    }
+  });
+});

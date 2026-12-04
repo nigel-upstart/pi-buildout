@@ -36,6 +36,9 @@ reconstruct behavior from the historical export.
 - `/route accept|reject` — label the most recent attempt for telemetry maturity.
 - `/route fail availability|quality|deterministic_verification` — apply the authorized sequential fallback. Ordinary
   routes continue through every eligible, policy-authorized provider endpoint before restoring the prior selection.
+- `/route scope` — show scoped endpoints and why any are excluded.
+- `/route circuits [reset|trip|probe …]` — inspect, reset, trip, or probe cross-lease circuits (see
+  [Cross-lease circuit breakers](#cross-lease-circuit-breakers)).
 
 `/route off` is an immediate bypass for this extension within the running session. It discards any pending route,
 removes every router-only tool (including `submit_implementation_plan`), and stops classification, prompt compilation,
@@ -359,8 +362,36 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   error, timeout, transport) during a provider's half-open trial counts toward that endpoint only, so the provider stays
   half-open; another authentication or quota failure re-opens it. A half-open record keeps its cooldown deadline, so a
   failure observed during the cooldown and applied later does not count as a failed trial. Cooldowns start at 1 minute
-  (endpoint), 5 minutes (provider), or 15 minutes (quota), double per consecutive trip, and are capped at 60 minutes.
-  Recovery is passive: the router never sends probe requests to test a circuit.
+  (endpoint), 5 minutes (provider), or 15 minutes (quota), double per consecutive trip, and are capped at 60 minutes. In
+  active mode with health probes on (the default), a half-open circuit is not re-admitted to routing until a health
+  probe succeeds; it is excluded with `circuit half-open awaiting health probe`. If no probe succeeds or fails within 2
+  minutes of cooldown expiry, selection falls back to passive admission of the next real attempt, so a recovered
+  endpoint is never stranded. Shadow mode and `PI_ROUTER_CIRCUIT_PROBES=off` keep passive admission and send no probes.
+- **Health probes.** At routing boundaries, the router starts at most one background probe for the oldest half-open
+  circuit among the scoped endpoints Pi can authenticate; the turn does not wait for it. One process claims a circuit's
+  probe through a 30-second lease in the shared state file, so concurrent pi processes do not probe the same circuit. A
+  provider circuit is probed on one of its scoped endpoints whose own circuit is not open. A probe is a single constant
+  request (`Health check. Reply with exactly: OK`, 16 output tokens): it carries no system prompt, tools, repository or
+  conversation content, session identifier, metadata, prompt caching, or continuation state. Any answered request closes
+  the circuit and its provider, an availability failure re-opens it with the next backoff, and a request problem (any
+  other 4xx) or a probe cancelled by session shutdown is no evidence. Each probe is recorded as a `health_probe`
+  telemetry event with outcome, signal, remote state, and latency only; provider text is never kept.
+- **Deadlines and cancellation.** A probe has one 10-second router deadline. Pi `1.6.0` adapters interpret `timeoutMs`
+  differently (per attempt for Anthropic and OpenAI SDK clients, stream idle for Codex, response headers for Mistral,
+  ignored by Bedrock and Google), and some retry internally, so a probe passes the router deadline as `timeoutMs`, sets
+  `maxRetries: 0`, and aborts through its own signal when the deadline passes. The deadline is therefore the worst case
+  on every adapter, and residual SDK retries (Bedrock) stay inside it. Hitting the deadline counts as a `timeout`.
+  Aborting is local: no Pi adapter cancels a streamed request remotely, so the remote request may still complete and
+  bill. The router records the remote state of an aborted or timed-out probe as `unknown`, never as cancelled; that is
+  safe only because probes are stateless. The reviewed adapter table is `ADAPTER_TIMEOUT_SEMANTICS` in
+  `core/health-probe.ts`, and a test fails when a Pi upgrade ships an unreviewed streaming adapter.
+- **Operator controls.** `/route circuits` lists persisted circuits with their effective state, failure and trip counts,
+  cooldown deadline, and any held probe lease. `/route circuits reset <provider|provider/model|all>` forgets the
+  matching records (a provider reset covers its endpoints); it records no success, so a failure observed earlier still
+  counts. `/route circuits trip <provider|provider/model> [minutes]` opens a circuit for the given time (default 15
+  minutes, capped at 60) without changing its backoff. `/route circuits probe <provider/model>` sends one probe now,
+  even to a closed or open circuit, and records its outcome. Operator, probe, and cooldown transitions carry a `cause`
+  field in `circuit_transition` telemetry.
 - **Separation and audit.** Breaker state is availability only. It never changes route-quality evidence, and every state
   change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
   rather than as a field of `attempt_completed`.
