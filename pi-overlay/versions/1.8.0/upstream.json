@@ -1,0 +1,84 @@
+{
+  "package": "@earendil-works/pi-coding-agent",
+  "version": "1.8.0",
+  "repository": "https://github.com/earendil-works/pi",
+  "packageSubpath": "packages/coding-agent",
+  "gitHead": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+  "sourceArchive": {
+    "url": "https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-1.8.0-source.tar.gz",
+    "sha256": "ab0e8903c835ef4631e341049cefb4fd713cd1aaf6a5a3bb783a4b0d7f637d6e",
+    "rootDirectory": "pi-1.8.0",
+    "checksumsUrl": "https://github.com/earendil-works/pi/releases/download/v1.8.0/SHA256SUMS"
+  },
+  "npmTarball": {
+    "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz",
+    "sha256": "32b0ba6dc151a4ca3ef46384e7a62835df5a785f74f81ba0cf11d7be2a5db6bc",
+    "integrity": "sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g==",
+    "rootDirectory": "package"
+  },
+  "toolchain": {
+    "node": ">=22.19.0",
+    "typescript": "7.0.2"
+  },
+  "workspaceBuildOrder": [
+    "packages/telemetry",
+    "packages/schema",
+    "packages/chord",
+    "packages/tui",
+    "packages/codemode",
+    "packages/mcp",
+    "packages/ai",
+    "packages/durable",
+    "packages/env",
+    "packages/agent"
+  ],
+  "trackedFiles": [
+    {
+      "path": "dist/core/project-trust.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/resource-loader.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/slash-commands.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/main.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/modes/interactive/interactive-mode.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/skill-management.js",
+      "source": "built",
+      "added": true
+    },
+    {
+      "path": "dist/core/skill-management-core.js",
+      "source": "built",
+      "added": true
+    },
+    {
+      "path": "docs/skills.md",
+      "source": "patched-source"
+    },
+    {
+      "path": "dist/bundle/cli-runtime.js",
+      "source": "replacement"
+    },
+    {
+      "path": "dist/bundle/rpc-entry.js",
+      "source": "replacement"
+    },
+    {
+      "path": "dist/bundle/cli.js",
+      "source": "unchanged"
+    }
+  ],
+  "maxUpstreamEditedLines": 78
+}

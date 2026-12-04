@@ -12,7 +12,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `extensions/otel`                      | Vendored OpenTelemetry fork: GenAI spans, metrics, and logs over OTLP (opt-out)             | [`extensions/otel/README.md`](extensions/otel/README.md)                             |
 | `.agents/skills/installed-pi-patching` | Notes for patching the installed pi skill-loading behavior                                  | [skill README](.agents/skills/installed-pi-patching/README.md)                       |
-| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.7.0/README.md`](patches/pi-1.7.0/README.md)                           |
+| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.8.0/README.md`](patches/pi-1.8.0/README.md)                           |
 | `pi-overlay`                           | Authored TypeScript the generated `/skills` patches come from                               | [`pi-overlay/README.md`](pi-overlay/README.md)                                       |
 
 ## Installation
@@ -102,13 +102,14 @@ review checkpoints, and the exact publish commands. Nothing is published by the 
 ### Where the `/skills` patch comes from
 
 The patch is **generated, not hand-authored**. Reviewed TypeScript in [`pi-overlay`](pi-overlay) is the source of truth,
-and `patches/pi-1.6.0/` and `patches/pi-1.7.0/` are produced from it:
+and `patches/pi-1.6.0/`, `patches/pi-1.7.0/`, and `patches/pi-1.8.0/` are produced from it:
 
 ```bash
 npm run patches:build                                   # regenerate every version's patch and checksum manifests
 npm run patches:check                                   # fail if any version's committed artifacts are stale
 node scripts/build-pi-patch.mjs --version 1.6.0 --check # check the 1.6.0 patch
 node scripts/build-pi-patch.mjs --version 1.7.0 --check # check the 1.7.0 patch
+node scripts/build-pi-patch.mjs --version 1.8.0 --check # check the 1.8.0 patch
 ```
 
 The pipeline fetches the pinned upstream release source archive and npm tarball, verifies both against checksums
@@ -131,9 +132,9 @@ or a `managed-install.json` marker declaring `kind: pi-managed-install`, numeric
 falling back to an unrelated global Pi; its active package version must match the pointer. Unrelated sibling `install`
 directories do not override ordinary wrapper discovery.
 
-Only Pi `1.6.0` and `1.7.0` have checksum-verified `/skills` patches. For other compatible versions at or above the
-1.6.0 minimum, use `--skip-skill-loading-patch` to install only the extensions. The patch-drift workflow tests both
-patched versions against clean runtime packages. Locally, tests that need a real Pi package use the pinned 1.6.0
+Only Pi `1.6.0`, `1.7.0`, and `1.8.0` have checksum-verified `/skills` patches. For other compatible versions at or
+above the 1.6.0 minimum, use `--skip-skill-loading-patch` to install only the extensions. The patch-drift workflow tests
+every patched version against clean runtime packages. Locally, tests that need a real Pi package use the pinned 1.6.0
 dependency or a clean exact-version package supplied via `PI_SKILLS_TEST_PACKAGES` (a path-delimited list of package
 directories with `node_modules`). Tests skip if no matching clean package is available.
 
