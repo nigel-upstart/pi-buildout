@@ -18,7 +18,7 @@
  * therefore records the remote state as `unknown`, never `cancelled`. That is acceptable only
  * because a probe is stateless: no session identifier, no continuation state, no prompt caching.
  */
-import { circuitVerdict, classifyAvailabilitySignal } from "./circuit-breaker.ts";
+import { circuitVerdict, classifyAvailabilitySignal, hasConflictingHealthProbeLease } from "./circuit-breaker.ts";
 import type { CircuitFailureSignal, CircuitRecord, CircuitStore } from "./circuit-breaker.ts";
 
 const MINUTE_MS = 60_000;
@@ -187,7 +187,7 @@ export type HealthProbeTarget = { provider: string; modelId: string; scope: Circ
  * Chooses which half-open circuits a background sweep probes, oldest cooldown expiry first, at most
  * `maxProbes`. An endpoint circuit is probed on its own endpoint and a provider circuit on its first
  * eligible endpoint. Both circuits must be past any open cooldown. Only endpoints in `endpoints`
- * (the operator's scope) are probed, a circuit whose probe lease is still held elsewhere is skipped,
+ * (the operator's scope) are probed, a circuit with a conflicting probe lease is skipped,
  * and each provider is probed at most once per sweep.
  */
 export function selectHealthProbeTargets(
@@ -202,7 +202,7 @@ export function selectHealthProbeTargets(
   for (const record of halfOpen) {
     if (targets.length >= Math.max(0, Math.floor(maxProbes))) break;
     if (providers.has(record.provider)) continue;
-    if (record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil) continue;
+    if (hasConflictingHealthProbeLease(store, record, now)) continue;
     const modelId = endpoints.find(
       (endpoint) =>
         endpoint.provider === record.provider &&

@@ -113,6 +113,43 @@ describe("health probe lease", () => {
     assert.equal(claimHealthProbe(first.store, endpoint, now + 30_000, 30_000, nextProbe).claimed, true);
   });
 
+  it("revokes a manually tripped probe without freeing its lease before expiry", () => {
+    const now = T0 + MINUTE;
+    const nextProbe = { ...probe, leaseId: "replacement" };
+    for (const target of [endpoint, { provider: endpoint.provider }]) {
+      const open = tripCircuit(new Map(), target, T0, MINUTE).store;
+      const first = claimHealthProbe(open, target, now, 30_000, probe);
+      assert.equal(first.claimed, true);
+      const tripped = tripCircuit(first.store, target, now + 1, 1).store;
+      const reloaded = parseCircuitStore(serializeCircuitStore(tripped));
+      assert.equal(first.claim.matches(reloaded, now + 2), false, "the old result has lost authority");
+      assert.equal(claimHealthProbe(reloaded, target, now + 2, 30_000, nextProbe).claimed, false);
+      assert.equal(claimHealthProbe(reloaded, target, now + 30_000, 30_000, nextProbe).claimed, true);
+    }
+  });
+
+  it("blocks overlapping provider and endpoint claims until the existing lease expires", () => {
+    const provider = { provider: endpoint.provider };
+    const now = T0 + MINUTE;
+    const nextProbe = { modelId: "gpt-6-luna", leaseId: "replacement" };
+    const sibling = { ...provider, modelId: nextProbe.modelId };
+
+    const first = claimHealthProbe(openedEndpoint(), endpoint, now, 30_000, probe);
+    assert.equal(first.claimed, true);
+    const tripped = tripCircuit(first.store, provider, now + 1, 1).store;
+    const reloaded = parseCircuitStore(serializeCircuitStore(tripped));
+    assert.equal(first.claim.matches(reloaded, now + 2), false, "a provider trip revokes endpoint results");
+    assert.equal(claimHealthProbe(reloaded, provider, now + 2, 30_000, nextProbe).claimed, false);
+    assert.equal(claimHealthProbe(reloaded, provider, now + 30_000, 30_000, nextProbe).claimed, true);
+
+    const providerOpen = tripCircuit(new Map(), provider, T0, MINUTE).store;
+    const providerClaim = claimHealthProbe(providerOpen, provider, now, 30_000, probe);
+    assert.equal(providerClaim.claimed, true);
+    const siblingTrip = tripCircuit(providerClaim.store, sibling, now + 1, 1).store;
+    assert.equal(claimHealthProbe(siblingTrip, sibling, now + 2, 30_000, nextProbe).claimed, false);
+    assert.equal(claimHealthProbe(siblingTrip, sibling, now + 30_000, 30_000, nextProbe).claimed, true);
+  });
+
   it("does not claim closed or unknown circuits, and persists the lease across processes", () => {
     assert.equal(claimHealthProbe(new Map(), endpoint, T0, 30_000, probe).claimed, false);
     const beforeClaim = openedEndpoint();

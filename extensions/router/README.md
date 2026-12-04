@@ -369,15 +369,16 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   endpoint is never stranded. Shadow mode and `PI_ROUTER_CIRCUIT_PROBES=off` keep passive admission and send no probes.
 - **Health probes.** At routing boundaries, the router starts at most one background probe for the oldest half-open
   circuit among the scoped endpoints Pi can authenticate; the turn does not wait for it. One process claims a circuit's
-  probe through a 30-second lease in the shared state file, so concurrent pi processes do not probe the same circuit. A
-  provider circuit is probed on one of its scoped endpoints whose own circuit is not open. A probe is a single constant
-  request (`Health check. Reply with exactly: OK`, 16 output tokens): it carries no system prompt, tools, repository or
-  conversation content, session identifier, metadata, prompt caching, or continuation state. The router skips dispatch
-  when it cannot verify the cap in the adapter's payload, including Responses endpoints that omit the cap for ChatGPT
-  sign-in or model compatibility. A completed generation closes the circuit and its provider, an availability failure
-  re-opens it with the next backoff, and other request problems or cancellation supply no availability evidence. Each
-  probe is recorded as a `health_probe` event with outcome, signal, remote state, and latency. A failed probe reports
-  `answered` only when the adapter observed an HTTP response, and provider text is never kept.
+  probe through a 30-second lease in the shared state file. Provider probes wait for active endpoint leases and endpoint
+  probes wait for the provider lease. A provider circuit is probed on a scoped endpoint whose own circuit is not open. A
+  probe is a single constant request (`Health check. Reply with exactly: OK`, 16 output tokens): it carries no system
+  prompt, tools, repository or conversation content, session identifier, metadata, prompt caching, or continuation
+  state. The router skips dispatch when it cannot verify the cap in the adapter's payload, including Responses endpoints
+  that omit the cap for ChatGPT sign-in or model compatibility. A completed generation closes the circuit and its
+  provider, an availability failure re-opens it with the next backoff, and other request problems or cancellation supply
+  no availability evidence. Each probe is recorded as a `health_probe` event with outcome, signal, remote state, and
+  latency. A failed probe reports `answered` only when the adapter observed an HTTP response, and provider text is never
+  kept.
 - **Deadlines and cancellation.** A probe has one 10-second router deadline. Pi `1.6.0` adapters interpret `timeoutMs`
   differently (per attempt for Anthropic and OpenAI SDK clients, stream idle for Codex, response headers for Mistral,
   ignored by Bedrock and Google), and some retry internally, so a probe passes the router deadline as `timeoutMs`, sets
@@ -391,9 +392,10 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   cooldown deadline, and any held probe lease. `/route circuits reset <provider|provider/model|all>` forgets the
   matching records (a provider reset covers its endpoints); it records no success, so a failure observed earlier still
   counts. `/route circuits trip <provider|provider/model> [minutes]` opens a circuit for the given time (default 15
-  minutes, capped at 60) without changing its backoff. `/route circuits probe <provider/model>` sends one probe now,
-  even to a closed or open circuit, and records its outcome. Operator, probe, and cooldown transitions carry a `cause`
-  field in `circuit_transition` telemetry.
+  minutes, capped at 60) without changing its backoff. A manual trip revokes affected background probe results and keeps
+  their lease deadlines so a short trip cannot trigger an overlapping probe. `/route circuits probe <provider/model>`
+  sends one probe now, even to a closed or open circuit, and records its outcome. Operator, probe, and cooldown
+  transitions carry a `cause` field in `circuit_transition` telemetry.
 - **Separation and audit.** Breaker state is availability only. It never changes route-quality evidence, and every state
   change is recorded as its own `circuit_transition` telemetry event (scope, from/to, signal, counts, cooldown expiry)
   rather than as a field of `attempt_completed`.

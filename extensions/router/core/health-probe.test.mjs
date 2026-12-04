@@ -178,6 +178,23 @@ describe("probe target selection", () => {
     assert.deepEqual(selectHealthProbeTargets(halfOpenCircuits(store, T0), scoped, store, T0 + 1, 1), []);
   });
 
+  it("skips provider and endpoint targets with overlapping leases without spending the sweep budget", () => {
+    const [endpoint, sibling, unrelated] = scoped;
+    const provider = { provider: endpoint.provider };
+    for (const [first, second] of [
+      [endpoint, provider],
+      [provider, sibling],
+    ]) {
+      const open = tripCircuit(new Map(), first, T0 - MINUTE, MINUTE).store;
+      const leased = claimHealthProbe(open, first, T0, 30_000, { modelId: endpoint.modelId, leaseId: "first" }).store;
+      const tripped = tripCircuit(leased, second, T0 + 1, 1).store;
+      const store = tripCircuit(tripped, unrelated, T0 + 2, 1).store;
+      const targetsAt = (now) => selectHealthProbeTargets(halfOpenCircuits(store, now), scoped, store, now, 1);
+      assert.deepEqual(targetsAt(T0 + 3), [{ ...unrelated, scope: "endpoint" }]);
+      assert.equal(targetsAt(T0 + 30_000)[0].provider, endpoint.provider);
+    }
+  });
+
   it("waits for provider cooldowns before probing half-open endpoints", () => {
     const endpoint = scoped[0];
     for (const [signal, cooldown] of [

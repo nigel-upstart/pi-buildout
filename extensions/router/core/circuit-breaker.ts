@@ -67,8 +67,8 @@ export type CircuitRecord = {
   lastSuccessAt?: number;
   lastSignal?: CircuitFailureSignal;
   /**
-   * Epoch ms until which one process owns the health probe of this half-open circuit. Other
-   * processes do not probe it meanwhile; an expired lease (a crashed or cancelled prober) is free.
+   * Epoch ms until which a background probe reserves this circuit. A revoked probe can retain
+   * its reservation without retaining authority to apply its result.
    */
   probeLeaseUntil?: number;
   /** Distinguishes claims even when two leases have the same expiry. */
@@ -434,15 +434,27 @@ function matchesTarget(record: CircuitRecord, target: CircuitTarget | "all"): bo
   return target.modelId === undefined || (record.scope === "endpoint" && record.modelId === target.modelId);
 }
 
+/** A provider probe conflicts with any endpoint probe for the same provider. */
+export function hasConflictingHealthProbeLease(store: CircuitStore, target: CircuitTarget, now: number): boolean {
+  const holdsLease = (record: CircuitRecord | undefined) =>
+    record?.probeLeaseUntil !== undefined && now < record.probeLeaseUntil;
+  if (holdsLease(store.get(providerKey(target.provider)))) return true;
+  if (target.modelId !== undefined) return holdsLease(store.get(endpointKey(target.provider, target.modelId)));
+  for (const record of store.values()) {
+    if (record.scope === "endpoint" && record.provider === target.provider && holdsLease(record)) return true;
+  }
+  return false;
+}
+
 export type HealthProbeClaim = {
   expiresAt: number;
   matches(store: CircuitStore, now: number, signal?: CircuitFailureSignal): boolean;
 };
 
 /**
- * Claims the health probe of one effectively half-open circuit for `leaseMs`. Only one process
- * probes a circuit at a time; an unexpired lease held by anyone, or a circuit that is not half-open,
- * is not claimable. The claim is not an observation and does not change the circuit state.
+ * Claims the health probe of one effectively half-open circuit for `leaseMs`. An unexpired lease
+ * on the target or an overlapping provider/endpoint circuit blocks the claim. The claim is not
+ * an observation and does not change the circuit state.
  */
 export function claimHealthProbe(
   store: CircuitStore,
@@ -455,7 +467,7 @@ export function claimHealthProbe(
   const key = targetKey(target);
   const record = advanced.store.get(key);
   if (!record || effectiveState(record, now) !== "half_open") return { ...advanced, claimed: false };
-  if (record.probeLeaseUntil !== undefined && now < record.probeLeaseUntil) return { ...advanced, claimed: false };
+  if (hasConflictingHealthProbeLease(advanced.store, target, now)) return { ...advanced, claimed: false };
   const expiresAt = now + Math.max(1, leaseMs);
   const next = new Map(advanced.store);
   next.set(key, { ...record, probeLeaseUntil: expiresAt, probeLeaseId: probe.leaseId });
@@ -533,6 +545,10 @@ export function tripCircuit(
     updatedAt: Math.max(now, existing?.updatedAt ?? now),
     ...(existing?.lastSuccessAt === undefined ? {} : { lastSuccessAt: existing.lastSuccessAt }),
     ...(existing?.lastSignal === undefined ? {} : { lastSignal: existing.lastSignal }),
+    // Revoke the result while keeping the time reservation for any request still in flight.
+    ...(existing?.probeLeaseUntil !== undefined && now < existing.probeLeaseUntil
+      ? { probeLeaseUntil: existing.probeLeaseUntil }
+      : {}),
   };
   const next = new Map(store);
   next.set(key, record);
