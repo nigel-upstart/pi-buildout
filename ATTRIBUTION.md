@@ -1071,7 +1071,19 @@ default and making truncation exact and character-safe), migration of the whole 
 replacing the pre-1.44 spellings rather than dual-writing them, and corrections to the `/otel` command so status probes
 the configured endpoint's own host (rejecting non-HTTP schemes and unbracketing IPv6 literals) and start announces only
 a dashboard that actually came up. It also resets the session-start bookkeeping across session transitions and marks a
-failed LLM request's span, both of which upstream omits.
+failed LLM request's span, both of which upstream omits. Upstream's `session_start` gated SDK wiring on a one-shot 300
+ms TCP probe; the fork removes that gate so export is on from startup (pi-buildout#44). It keeps upstream's stated
+reason for the gate as a requirement rather than a mechanism: the diag bridge drops OTel diagnostics while an export is
+in flight or failing, so a dead endpoint's errors are never queued and replayed. Shutdown is bounded, and `/otel stop` /
+`/otel start` become a runtime export disable and resume. Upstream's `probeEndpoint` and `parseProbeTarget` are retained
+unmodified in behavior, with their upstream tests, but no longer gate startup.
+
+The process-level runtime stop survives Pi's extension reload, and session and command transitions invalidate older
+pending rewires. The fork's shutdown adapter targets the pinned OpenTelemetry JS OTLP exporter layout
+(<https://github.com/open-telemetry/opentelemetry-js>, `0.222.0`, Apache-2.0). It uses the configured HTTP agent and
+makes the HTTP retry wait cancellable. For gRPC, it cancels in-flight calls before closing the transport, using the call
+handles returned by gRPC-JS (<https://github.com/grpc/grpc-node>, `@grpc/grpc-js@1.14.5`, Apache-2.0). Serialization,
+configuration, and retry policy remain in the upstream packages. The adapter uses Pi-owned cancellation logic.
 
 Span naming (2026-12-01, [#45](https://github.com/nigel-upstart/pi-buildout/issues/45)): upstream's dual `legacy` /
 `genai` span-naming mode is removed. The fork no longer has the `SpanNaming` type, the `otel.spanNaming` setting, the

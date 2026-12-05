@@ -1,14 +1,16 @@
 /**
  * Modified from upstream pi-otel 0.3.0: migrated to the OpenTelemetry 2.x /
  * 0.2xx SDK train, replaced global registration with provider-scoped signal
- * pipelines, split process identity out of metric resources, and added export
- * delivery health.
+ * pipelines, split process identity out of metric resources, added export
+ * delivery health, publishes the live export state, and cancels exporter
+ * requests and retries at the shutdown deadline.
  *
  * OTel SDK bootstrap. Pi owns provider-scoped signal pipelines so it can
  * coexist with instrumentation that already registered global providers.
  */
 
 import { randomBytes } from "node:crypto";
+import { setMaxListeners } from "node:events";
 import { createConnection } from "node:net";
 import {
   context as otelContext,
@@ -54,10 +56,12 @@ import {
 } from "@opentelemetry/semantic-conventions/incubating";
 import { ATTR_PI_CWD } from "../attrs.js";
 import type { OtelConfig } from "../config.js";
+import { bindExporterShutdown } from "./exporter-shutdown.js";
 import {
   configureExportHealth,
   instrumentExporter,
   resetExportHealth,
+  setExportState,
 } from "./health.js";
 import {
   buildBridgeDiagLogger,
@@ -78,8 +82,8 @@ export interface OtelRuntime {
   shutdown(): Promise<void>;
 }
 
-let sdk: OtelRuntime | null = null;
-let initOnce = false;
+let sdk: (OtelRuntime & { closeExporters(): void }) | null = null;
+let shutdownInFlight: Promise<void> | null = null;
 let foreignNoticeSent = false;
 let ownedContextManager: AsyncLocalStorageContextManager | null = null;
 let ownsDiagLogger = false;
@@ -124,9 +128,11 @@ export function probeTcp(
   });
 }
 
-// Used at session_start to avoid wiring exporters at a dead endpoint —
-// otherwise the metric reader / log processor begin retrying immediately and
-// those failures get buffered and flushed once the endpoint comes online.
+// Inherited from upstream, which gated SDK wiring on this probe at
+// session_start. pi-buildout wires unconditionally (#44): the exporters retry
+// on their own schedule and the diag bridge drops failure diagnostics, so a
+// dead endpoint stays quiet without costing the session's telemetry. Kept for
+// callers that want a one-shot reachability check.
 export function probeEndpoint(
   endpoint: string,
   timeoutMs = 300,
@@ -194,23 +200,25 @@ type ExporterCtor<T> = new (opts: {
  * distinct (each declares its own private `_url`), so they are inferred
  * independently and the result is their union rather than a single `T`.
  */
-function pickByProtocol<Grpc, Proto, Http>(
+function pickByProtocol<Grpc extends object, Proto extends object, Http extends object>(
   cfg: OtelConfig,
   signal: Signal,
+  abortSignal: AbortSignal,
   ctors: {
     grpc: ExporterCtor<Grpc>;
     proto: ExporterCtor<Proto>;
     http: ExporterCtor<Http>;
   },
 ): Grpc | Proto | Http {
-  if (cfg.protocol === "grpc")
-    return new ctors.grpc({ url: cfg.endpoint, headers: cfg.headers });
   const opts = {
-    url: resolveSignalUrl(cfg.endpoint, signal),
+    url: cfg.protocol === "grpc" ? cfg.endpoint : resolveSignalUrl(cfg.endpoint, signal),
     headers: cfg.headers,
   };
-  if (cfg.protocol === "http/protobuf") return new ctors.proto(opts);
-  return new ctors.http(opts);
+  const exporter = cfg.protocol === "grpc" ? new ctors.grpc(opts)
+    : cfg.protocol === "http/protobuf" ? new ctors.proto(opts)
+    : new ctors.http(opts);
+  bindExporterShutdown(exporter, cfg.protocol, abortSignal);
+  return exporter;
 }
 
 export function initSdk(
@@ -219,7 +227,7 @@ export function initSdk(
   opts: { silentSuccess?: boolean } = {},
 ): OtelRuntime | null {
   if (!cfg.enabled || !Object.values(cfg.signals).some(Boolean)) return null;
-  if (initOnce) return sdk;
+  if (sdk) return sdk;
 
   // Providers are intentionally scoped to this extension. A foreign global
   // provider is informational rather than a reason to discard Pi telemetry.
@@ -271,13 +279,16 @@ export function initSdk(
         })
       : undefined;
 
+  const exporterLifetime = new AbortController();
+  // Concurrent batches may each attach an abortable retry timer.
+  setMaxListeners(0, exporterLifetime.signal);
   try {
     const traceProcessors = cfg.signals.traces
       ? [
           new BatchSpanProcessor(
             instrumentExporter(
               "traces",
-              pickByProtocol(cfg, "traces", {
+              pickByProtocol(cfg, "traces", exporterLifetime.signal, {
                 grpc: GrpcExporter,
                 proto: ProtoExporter,
                 http: HttpExporter,
@@ -299,7 +310,7 @@ export function initSdk(
             new PeriodicExportingMetricReader({
               exporter: instrumentExporter(
                 "metrics",
-                pickByProtocol(cfg, "metrics", {
+                pickByProtocol(cfg, "metrics", exporterLifetime.signal, {
                   grpc: MetricGrpcExporter,
                   proto: MetricProtoExporter,
                   http: MetricHttpExporter,
@@ -318,7 +329,7 @@ export function initSdk(
             new BatchLogRecordProcessor({
               exporter: instrumentExporter(
                 "logs",
-                pickByProtocol(cfg, "logs", {
+              pickByProtocol(cfg, "logs", exporterLifetime.signal, {
                   grpc: LogGrpcExporter,
                   proto: LogProtoExporter,
                   http: LogHttpExporter,
@@ -356,19 +367,20 @@ export function initSdk(
         ]);
       },
       shutdown: async () => {
-        await Promise.all([
+        await Promise.allSettled([
           tracerProvider.shutdown(),
           metricProvider?.shutdown() ?? Promise.resolve(),
           loggerProvider?.shutdown() ?? Promise.resolve(),
         ]);
       },
+      closeExporters: () => exporterLifetime.abort(),
     };
-    initOnce = true;
+    setExportState("active");
   } catch (err) {
+    exporterLifetime.abort();
     const e = err as Error;
     notify?.(`pi-otel: SDK start failed — ${e.message}`, "error");
     sdk = null;
-    initOnce = false;
     resetExportHealth();
     resetMetricHandles();
     resetLogHandles();
@@ -394,20 +406,49 @@ export function initSdk(
   return sdk;
 }
 
-export async function shutdownSdk(): Promise<void> {
-  if (!sdk) return;
+/**
+ * Upper bound on how long shutdown waits for the final flush. A collector that
+ * accepts connections but never answers would otherwise hold a session
+ * transition or process exit for the exporter timeout plus its retries.
+ */
+export const SHUTDOWN_TIMEOUT_MS = 2000;
+
+export function shutdownSdk(
+  timeoutMs = SHUTDOWN_TIMEOUT_MS,
+): Promise<void> {
+  if (!sdk) return shutdownInFlight ?? Promise.resolve();
+  const retiring = sdk;
+  sdk = null;
+  setExportState("inactive");
+  resetMetricHandles();
+  resetLogHandles();
+  if (ownsDiagLogger) {
+    diag.disable();
+    ownsDiagLogger = false;
+  }
+
+  shutdownInFlight = drainSdk(retiring, timeoutMs).finally(() => {
+    shutdownInFlight = null;
+  });
+  return shutdownInFlight;
+}
+
+async function drainSdk(
+  retiring: OtelRuntime & { closeExporters(): void },
+  timeoutMs: number,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await sdk.shutdown();
+    await Promise.race([
+      retiring.shutdown(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
   } catch {
     // swallow — silent-drop policy (SPEC §7)
   } finally {
-    sdk = null;
-    initOnce = false;
-    if (ownsDiagLogger) {
-      diag.disable();
-      ownsDiagLogger = false;
-    }
-    resetMetricHandles();
-    resetLogHandles();
+    if (timer) clearTimeout(timer);
+    retiring.closeExporters();
   }
 }

@@ -9,7 +9,7 @@ import {
   endpointReachable,
   registerOtelCommand,
 } from "../dist/commands/otel.js";
-import { resetExportHealth } from "../dist/otel/health.js";
+import { resetExportHealth, setExportState } from "../dist/otel/health.js";
 
 test("a configured endpoint is probed at its own host, not loopback", async () => {
   const probes = [];
@@ -149,35 +149,53 @@ test("/otel status reports enablement, signals, reachability, and delivery", asy
   assert.match(notes[0].message, /Delivery logs\s+disabled/);
 });
 
-test("/otel status reports every signal disabled when the extension is disabled", async () => {
-  resetExportHealth();
-  const cwd = mkdtempSync(join(tmpdir(), "pi-otel-status-disabled-"));
-  mkdirSync(join(cwd, ".pi"));
-  writeFileSync(
-    join(cwd, ".pi", "settings.json"),
-    JSON.stringify({
-      otel: {
-        enabled: false,
-        endpoint: "http://127.0.0.1:1",
-        signals: { traces: true, metrics: true, logs: true },
+for (const [optOut, useEnv] of [
+  ["otel.enabled=false", false],
+  ["PI_OTEL_DISABLED=1", true],
+]) {
+  test(`/otel status reports ${optOut} even after export is stopped`, async (t) => {
+    const previous = process.env.PI_OTEL_DISABLED;
+    t.after(() => {
+      if (previous === undefined) delete process.env.PI_OTEL_DISABLED;
+      else process.env.PI_OTEL_DISABLED = previous;
+      setExportState("inactive");
+    });
+    if (useEnv) process.env.PI_OTEL_DISABLED = "1";
+    else delete process.env.PI_OTEL_DISABLED;
+    resetExportHealth();
+    setExportState("stopped");
+    const cwd = mkdtempSync(join(tmpdir(), "pi-otel-status-disabled-"));
+    mkdirSync(join(cwd, ".pi"));
+    writeFileSync(
+      join(cwd, ".pi", "settings.json"),
+      JSON.stringify({
+        otel: {
+          enabled: useEnv,
+          endpoint: "http://127.0.0.1:1",
+          signals: { traces: true, metrics: true, logs: true },
+        },
+      }),
+    );
+
+    let command;
+    const pi = {
+      registerCommand: (_name, registered) => {
+        command = registered;
       },
-    }),
-  );
+    };
+    registerOtelCommand(pi, () => cwd);
+    const notes = [];
+    await command.handler("status", {
+      ui: { notify: (message, level) => notes.push({ message, level }) },
+    });
 
-  let command;
-  const pi = {
-    registerCommand: (_name, registered) => {
-      command = registered;
-    },
-  };
-  registerOtelCommand(pi, () => cwd);
-  const notes = [];
-  await command.handler("status", {
-    ui: { notify: (message, level) => notes.push({ message, level }) },
+    assert.match(notes[0].message, /Extension: disabled/);
+    assert.match(
+      notes[0].message,
+      /^Export:\s+off \(otel.enabled=false or PI_OTEL_DISABLED\)$/m,
+    );
+    for (const signal of ["traces", "metrics", "logs"]) {
+      assert.match(notes[0].message, new RegExp(`Delivery ${signal}\\s+disabled`));
+    }
   });
-
-  assert.match(notes[0].message, /Extension: disabled/);
-  for (const signal of ["traces", "metrics", "logs"]) {
-    assert.match(notes[0].message, new RegExp(`Delivery ${signal}\\s+disabled`));
-  }
-});
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   configureExportHealth,
+  deliverySettled,
   describeSignalHealth,
   getExportHealth,
   instrumentExporter,
@@ -68,4 +69,37 @@ test("a synchronous exporter failure is converted into a failed result", async (
   assert.equal(result.code, 1);
   assert.match(result.error.message, /boom/);
   assert.equal(getExportHealth().signals.traces.failures, 1);
+});
+
+test("a retired runtime's late export does not report into its successor", async () => {
+  const config = (endpoint) => ({
+    endpoint,
+    protocol: "http/protobuf",
+    signals: { traces: true, metrics: false, logs: false },
+  });
+  resetExportHealth();
+  configureExportHealth(config("https://a.example"));
+  let finishA;
+  const retired = instrumentExporter("traces", {
+    export(_items, callback) {
+      finishA = () => callback({ code: 1, error: new Error("from A") });
+    },
+    forceFlush: async () => {},
+    shutdown: async () => {},
+  });
+  const delivered = new Promise((resolve) => retired.export([], resolve));
+  assert.equal(deliverySettled(), false, "an in-flight export is unsettled");
+
+  // A bounded shutdown gave up on A; the runtime is rewired to B.
+  configureExportHealth(config("https://b.example"));
+  assert.equal(deliverySettled(), true);
+  finishA();
+  const result = await delivered;
+  assert.equal(result.code, 1, "the SDK still receives A's result");
+
+  const health = getExportHealth();
+  assert.equal(health.endpoint, "https://b.example");
+  assert.equal(health.signals.traces.attempts, 0);
+  assert.equal(health.signals.traces.failures, 0);
+  assert.equal(deliverySettled(), true, "A's failure does not mute B's diagnostics");
 });

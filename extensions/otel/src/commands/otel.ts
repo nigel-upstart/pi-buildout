@@ -1,6 +1,8 @@
 /**
  * Modified from upstream pi-otel 0.3.0: status probes the configured endpoint
- * and reports resolved signal enablement plus actual exporter delivery health.
+ * and reports resolved signal enablement, the live export state, and actual
+ * exporter delivery health; stop disables export at runtime and start resumes
+ * it even when no local dashboard comes up.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -17,6 +19,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { resolveConfig } from "../config.js";
 import {
   describeSignalHealth,
+  type ExportState,
   getExportHealth,
 } from "../otel/health.js";
 import { probeTcp } from "../otel/sdk.js";
@@ -335,8 +338,10 @@ async function startCmd(
 
 /**
  * Payload for `pi-otel:dashboard-ready`, or null when startup failed. Emitting
- * unconditionally would rewire the SDK to a dashboard that never came up, which
- * is the dead-endpoint retry loop the deferred init exists to avoid.
+ * unconditionally would rewire the SDK to a dashboard that never came up and
+ * away from the endpoint it was exporting to. On null, `/otel start` emits
+ * `pi-otel:resume` instead, which only resumes a runtime-stopped export at the
+ * resolved endpoint.
  */
 export function dashboardReadyEvent(
   started: boolean,
@@ -481,6 +486,7 @@ async function statusCmd(
 
   const lines: string[] = [];
   lines.push(`Extension: ${baseCfg?.enabled ? "enabled" : "disabled"}`);
+  lines.push(`Export:    ${describeExportState(health.state, Boolean(baseCfg?.enabled))}`);
   if (baseCfg) {
     lines.push(
       `Signals:   traces=${baseCfg.signals.traces ? "on" : "off"}, metrics=${baseCfg.signals.metrics ? "on" : "off"}, logs=${baseCfg.signals.logs ? "on" : "off"}`,
@@ -519,6 +525,17 @@ async function statusCmd(
   }
 
   notify(lines.join("\n"));
+}
+
+/** Live export state for `/otel status`, distinct from resolved config. */
+export function describeExportState(
+  state: ExportState,
+  configEnabled: boolean,
+): string {
+  if (state === "active") return "active";
+  if (!configEnabled) return "off (otel.enabled=false or PI_OTEL_DISABLED)";
+  if (state === "stopped") return "stopped (/otel stop) — /otel start resumes";
+  return "inactive (no session wired yet)";
 }
 
 async function connectCmd(
@@ -577,12 +594,21 @@ export function registerOtelCommand(
         }
         const event = dashboardReadyEvent(await startCmd(notify, forced));
         if (event) pi.events.emit("pi-otel:dashboard-ready", event);
+        // Without a dashboard, still resume an export `/otel stop` disabled;
+        // the extension reports the rewire itself once it completes.
+        else pi.events.emit("pi-otel:resume", {});
         return;
       }
 
       if (sub === "stop") {
         await stopCmd(notify);
+        // Also a runtime export disable, whether or not a dashboard was running.
         pi.events.emit("pi-otel:dashboard-stopped", {});
+        notify(
+          resolveConfig(ctx.cwd).enabled
+            ? "pi-otel: export stopped for this pi process — /otel start resumes."
+            : "pi-otel: export is disabled by configuration.",
+        );
         return;
       }
 
@@ -614,9 +640,9 @@ export function registerOtelCommand(
         [
           "Usage: /otel <command>",
           "",
-          "  start [--driver=aspire|docker|podman]   Start the Aspire dashboard",
-          "  stop                                    Stop the Aspire dashboard",
-          "  status                                  Show dashboard URL and port status",
+          "  start [--driver=aspire|docker|podman]   Start the Aspire dashboard and resume export",
+          "  stop                                    Stop the Aspire dashboard and stop export",
+          "  status                                  Show export state, delivery, and dashboard status",
           "  connect [endpoint] [--protocol=grpc|http/protobuf|http/json]",
           "                                          Re-wire pi-otel to an existing OTLP endpoint",
           "                                          (default: http://localhost:4317, grpc)",
