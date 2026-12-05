@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { classifyTaskSecondary } from "./classifier.ts";
+import { classifyTaskPrimary, classifyTaskSecondary } from "./classifier.ts";
 import { ClassifierEndpointError } from "./core/classifier-failure.ts";
 import { conservativeFeatures, validateTaskFeatures } from "./core/features.ts";
 import { transportFromCandidates } from "./pi-classifier.ts";
@@ -436,6 +436,91 @@ describe("classifier invocation telemetry", () => {
     // rather than leaving consumers to infer it from the attempt left `incomplete`.
     assert.equal(run.summary.deadlineStage, "secondary");
     assert.equal(run.summary.stageBudgetMs, 100);
+  });
+
+  it("snapshots the rate-limited and active endpoints at a router deadline", { timeout: 2_000 }, async () => {
+    const sentinel = "PRIVATE-CLASSIFIER-DIAGNOSTIC";
+    const provider = deferred();
+    const attempted = [];
+    let operation;
+    let providerSignal;
+    const primary = transportFromCandidates(
+      [
+        { model: { provider: "openai-codex", id: "gpt-6-luna" }, vendor: "openai" },
+        { model: { provider: "openai", id: "gpt-6-luna" }, vendor: "openai" },
+        { model: { provider: "amazon-bedrock", id: "openai.gpt-6-luna" }, vendor: "openai" },
+      ],
+      async ({ model }, { signal }) => {
+        attempted.push(model.provider);
+        if (model.provider === "openai-codex") throw new Error(`429: ${sentinel}`);
+        providerSignal = signal;
+        return provider.promise;
+      },
+    );
+    const run = await runClassifierInvocation({
+      purpose: "fresh_task",
+      timeoutMs: 1_000,
+      stageTimeoutMs: 20,
+      invoke: (signal, onAttempt) => {
+        operation = classifyTaskPrimary({ prompt: sentinel, synopsis: { note: sentinel }, primary, signal, onAttempt });
+        return operation;
+      },
+    });
+
+    // The provider has yet to settle. Its late rejection must neither retry nor alter the snapshot.
+    assert.equal(providerSignal?.aborted, true);
+    const snapshot = JSON.stringify(run.summary);
+    const lateFailure = new Error(sentinel);
+    provider.reject(lateFailure);
+    await assert.rejects(operation, (error) => error === lateFailure);
+    assert.deepEqual(attempted, ["openai-codex", "openai"]);
+    assert.equal(JSON.stringify(run.summary), snapshot);
+
+    assert.equal(run.status, "failed");
+    assert.equal(run.summary.outcome, "timeout");
+    assert.equal(run.summary.errorCategory, "deadline");
+    assert.equal(run.summary.deadlineStage, "primary");
+    assert.equal(run.summary.stageBudgetMs, 20);
+    assert.equal(run.summary.completedAttemptCount, 0);
+    assert.equal(run.summary.attempts[0].outcome, "incomplete");
+    assert.deepEqual(
+      run.summary.attempts[0].candidates?.map(
+        ({ provider, modelId, outcome, category, httpStatusClass, latencyMs }) => {
+          assert.ok(Number.isInteger(latencyMs) && latencyMs >= 0);
+          return [provider, modelId, outcome, category, httpStatusClass];
+        },
+      ),
+      [
+        ["openai-codex", "gpt-6-luna", "failure", "rate_limited", "4xx"],
+        ["openai", "gpt-6-luna", "failure", "aborted", undefined],
+      ],
+    );
+    assert.ok(!snapshot.includes(sentinel));
+  });
+
+  it("retains the active endpoint within the deadline diagnostics cap", { timeout: 2_000 }, async () => {
+    const candidates = Array.from({ length: 11 }, (_, index) => ({
+      model: { provider: `provider-${index}`, id: "gpt-6-luna" },
+      vendor: "openai",
+    }));
+    const primary = transportFromCandidates(candidates, async ({ model }) => {
+      if (model.provider === "provider-10") return new Promise(() => {});
+      throw new Error("429: fixture rate limit");
+    });
+    const run = await runClassifierInvocation({
+      purpose: "fresh_task",
+      timeoutMs: 20,
+      invoke: (signal, onAttempt) =>
+        classifyTaskPrimary({ prompt: "fixture", synopsis: {}, primary, signal, onAttempt }),
+    });
+
+    assert.equal(run.summary.errorCategory, "deadline");
+    const diagnostics = run.summary.attempts[0].candidates;
+    assert.deepEqual(
+      diagnostics?.map(({ provider }) => provider),
+      [...candidates.slice(0, 7).map(({ model }) => model.provider), "provider-10"],
+    );
+    assert.equal(diagnostics.at(-1).category, "aborted");
   });
 
   it("attributes no stage or budget when the router deadline never elapsed", async () => {

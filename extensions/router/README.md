@@ -285,15 +285,16 @@ call), `auth`, `rate_limited`, `model_unsupported`, `client_error`, `server_erro
 and re-validates every field against its closed set before persisting it. Count request volume and rates only from
 `classifier_invocation`. The legacy `classifier_attempt` event is a non-additive downstream diagnostic emitted only when
 a completed classification proceeds into new-lease routing; zero or several can belong to one request. Never sum the two
-kinds.
+kinds. When a router deadline leaves an attempt `incomplete`, its candidate list can still show earlier endpoint
+failures and the endpoint that was active at abort. That endpoint takes the final slot if the list reaches its cap.
 
 When `pi-telemetry-otel` is installed separately, `router.classify` and `router.classify_continuity` spans attach
 through its global Symbol registries. They receive bounded `router.classifier.*` summary attributes, one
 `router.classifier.attempt` event per observed attempt, and a `router.classifier.completed` event, with no prompt,
-synopsis, evidence, or free-form error text. A failed attempt event adds `error_category`, `http_status_class`,
-`candidate_count`, and a compact `candidates` list of `provider/model:category:status` entries (status class only when
-known) built from the validated fields above. A router deadline additionally exports `router.classifier.deadline_stage`
-and `router.classifier.stage_budget_ms`. The router has no additional runtime dependencies and works without OTel.
+synopsis, evidence, or free-form error text. Attempt events include `error_category` and `http_status_class` when known,
+plus `candidate_count` and a compact `candidates` list of `provider/model:category:status` entries when endpoints were
+recorded. A router deadline additionally exports `router.classifier.deadline_stage` and
+`router.classifier.stage_budget_ms`. The router has no additional runtime dependencies and works without OTel.
 
 ## Real Bifrost evaluation
 

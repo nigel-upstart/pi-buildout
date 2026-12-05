@@ -21,7 +21,7 @@ export type ClassifierRequest = {
   toolName: typeof CLASSIFIER_TOOL_NAME;
   toolSchema: typeof TaskFeaturesSchema;
   signal?: AbortSignal;
-  /** Reports endpoint diagnostics before a transport rethrows the original cancellation. */
+  /** Reports endpoint diagnostics on signal abort or before rethrowing provider cancellation. */
   onCancelledCandidates?: (candidates: ClassifierCandidateOutcome[]) => void;
 };
 
@@ -76,6 +76,7 @@ export type ClassifierAttempt = {
  */
 export type ClassifierAttemptObservation =
   | { stage: "primary" | "secondary"; try: number; state: "started" }
+  | { stage: "primary" | "secondary"; try: number; state: "progress"; candidates: ClassifierCandidateOutcome[] }
   | {
       stage: "primary" | "secondary";
       try: number;
@@ -216,6 +217,9 @@ async function runStage(
         ...buildClassifierRequest(stage, prompt, synopsis, signal),
         onCancelledCandidates: (outcomes) => {
           candidates = outcomes;
+          if (signal?.aborted) {
+            observeAttempt(onAttempt, { stage, try: attempt, state: "progress", candidates: outcomes });
+          }
         },
       });
       candidates = response.candidates;
