@@ -533,10 +533,9 @@ export function describeExportState(
   configEnabled: boolean,
 ): string {
   if (state === "active") return "active";
+  if (!configEnabled) return "off (otel.enabled=false or PI_OTEL_DISABLED)";
   if (state === "stopped") return "stopped (/otel stop) — /otel start resumes";
-  return configEnabled
-    ? "inactive (no session wired yet)"
-    : "off (otel.enabled=false or PI_OTEL_DISABLED)";
+  return "inactive (no session wired yet)";
 }
 
 async function connectCmd(
@@ -605,7 +604,11 @@ export function registerOtelCommand(
         await stopCmd(notify);
         // Also a runtime export disable, whether or not a dashboard was running.
         pi.events.emit("pi-otel:dashboard-stopped", {});
-        notify("pi-otel: export stopped for this pi process — /otel start resumes.");
+        notify(
+          resolveConfig(ctx.cwd).enabled
+            ? "pi-otel: export stopped for this pi process — /otel start resumes."
+            : "pi-otel: export is disabled by configuration.",
+        );
         return;
       }
 
