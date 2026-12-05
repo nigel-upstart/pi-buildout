@@ -26,9 +26,10 @@ wired without a reachability check, so startup never waits on the network and a 
 is picked up by the exporters' own retry schedule as soon as it answers. While an endpoint is down, nothing is written
 to the terminal, a batch whose export fails after the exporter's retries is dropped rather than retained for replay, and
 OTel's own failure diagnostics are not routed into the log pipeline, so no error backlog is delivered when the collector
-returns. Records still in the bounded batch queues when it returns are delivered normally. Shutdown waits at most two
-seconds for the final flush, so an endpoint that accepts connections but never answers cannot stall `/clear` or exit.
-`otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs that no `/otel` command overrides.
+returns. Records still in the bounded batch queues when it returns are delivered normally. Shutdown gives the final
+flush up to two seconds, then closes the exporter connections and cancels pending retries. The runtime stop override
+survives `/clear`, `/reload`, and `/resume`. `otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs
+that no `/otel` command overrides.
 
 `/otel status` is non-blocking. It reports:
 

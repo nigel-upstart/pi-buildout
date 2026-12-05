@@ -213,13 +213,13 @@ telemetry until someone ran `/otel start` or `/otel connect`. This fork wires un
   `pi.session.start`, are delivered normally.
 - The diag bridge drops OTel's own diagnostics while an export is in flight or the latest one failed, so no backlog of
   export errors is delivered when the collector returns.
-- Shutdown waits at most two seconds for the final flush, so an endpoint that accepts connections but never answers
-  cannot stall `/clear` or exit.
+- Shutdown gives the final flush up to two seconds, then closes the exporter connections and cancels pending retries
+  so a hung collector cannot stall `/clear` or keep the process alive.
 
 `/otel` only changes that state. `/otel stop` stops a local dashboard if one is running and disables export for the
-rest of the pi process, including across `/clear` and `/resume`. `/otel start` resumes it, at the local dashboard when
-one comes up and otherwise at the resolved endpoint. `/otel connect` repoints and resumes. None of them can override
-`otel.enabled: false` or `PI_OTEL_DISABLED=1`, which remain complete opt-outs.
+rest of the pi process, including across `/clear`, `/reload`, and `/resume`. `/otel start` resumes it at the local
+dashboard when one comes up and at the resolved endpoint otherwise. `/otel connect` repoints and resumes.
+`otel.enabled: false` and `PI_OTEL_DISABLED=1` remain complete opt-outs that no command can override.
 
 ## Provider ownership and export health
 

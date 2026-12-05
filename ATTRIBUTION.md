@@ -1038,6 +1038,13 @@ in flight or failing, so a dead endpoint's errors are never queued and replayed.
 `/otel start` become a runtime export disable and resume. Upstream's `probeEndpoint` and `parseProbeTarget` are retained
 unmodified in behavior, with their upstream tests, but no longer gate startup.
 
+The process-level runtime stop survives Pi's extension reload, and session and command transitions invalidate older
+pending rewires. The fork's shutdown adapter targets the pinned OpenTelemetry JS OTLP exporter layout
+(<https://github.com/open-telemetry/opentelemetry-js>, `0.222.0`, Apache-2.0). It uses the configured HTTP agent and
+makes the HTTP retry wait cancellable. For gRPC, it cancels in-flight calls before closing the transport, using the call
+handles returned by gRPC-JS (<https://github.com/grpc/grpc-node>, `@grpc/grpc-js@1.14.5`, Apache-2.0). Serialization,
+configuration, and retry policy remain in the upstream packages. The adapter uses Pi-owned cancellation logic.
+
 Span naming (2026-12-01, [#45](https://github.com/nigel-upstart/pi-buildout/issues/45)): upstream's dual `legacy` /
 `genai` span-naming mode is removed. The fork no longer has the `SpanNaming` type, the `otel.spanNaming` setting, the
 `PI_OTEL_SPAN_NAMING` variable, or the `pi.interaction` / `pi.llm_request` / `pi.tool.{tool}` span names. It emits the

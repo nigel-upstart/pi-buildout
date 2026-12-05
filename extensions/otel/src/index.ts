@@ -2,8 +2,9 @@
  * Modified from upstream pi-otel 0.3.0: passes owned configuration to the span
  * tracker, uses the scoped SDK tracer, exposes export-delivery health, wires
  * the SDK at session_start without a reachability gate, and treats `/otel
- * stop` / `/otel start` as a runtime disable and resume. It no longer passes a
- * span-naming mode: GenAI span names are unconditional.
+ * stop` / `/otel start` as a runtime disable and resume across reloads.
+ * Superseded transitions cannot rewire the SDK. GenAI span names are
+ * unconditional.
  *
  * pi-otel — OpenTelemetry traces for pi-coding-agent.
  *
@@ -79,6 +80,14 @@ const SEVERITY_MAP: Record<string, SeverityNumber> = {
   error: SeverityNumber.ERROR,
 };
 
+// Pi reloads extension modules without their module cache. Keep only the
+// explicit stop override on the process, where it survives a fresh load.
+const EXPORT_CONTROL_KEY = Symbol.for("pi-buildout.otel.export-control");
+const globals = globalThis as typeof globalThis & {
+  [EXPORT_CONTROL_KEY]?: { stopped: boolean };
+};
+const exportControl = (globals[EXPORT_CONTROL_KEY] ??= { stopped: false });
+
 export default function (pi: ExtensionAPI): void {
   registerOtelCommand(pi, () => ctx0?.cwd);
 
@@ -117,10 +126,9 @@ export default function (pi: ExtensionAPI): void {
   let sessionIdRef: string | undefined;
   let sessionStartLogged = false;
   let shellPropagationOn = false;
-  // Set by `/otel stop`, cleared by `/otel start` or `/otel connect`. It is a
-  // process-lifetime runtime override: a session transition (/clear, /resume)
-  // keeps export stopped until the user resumes it or restarts pi.
-  let exportStopped = false;
+  // The bus does not await listeners. A newer transition invalidates any
+  // earlier listener still waiting for the retired SDK to flush.
+  let transition = 0;
 
   const notify = (
     msg: string,
@@ -181,6 +189,7 @@ export default function (pi: ExtensionAPI): void {
     const cfg = resolveConfig(ctx.cwd);
     if (!cfg.enabled) {
       tracker = null;
+      setExportState("inactive");
       return;
     }
     if (cfg.propagateToShell && cfg.signals.traces && !shellPropagationOn) {
@@ -199,7 +208,7 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // ignore
     }
-    if (exportStopped) {
+    if (exportControl.stopped) {
       tracker = null;
       setExportState("stopped");
       pi.events.emit("pi-otel:status", { state: "stopped" });
@@ -337,8 +346,11 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async (_event, _ctx) => {
+    const current = ++transition;
+    ctx0 = undefined;
     // Defensive: close any in-flight interaction before flushing.
     tracker?.endInteraction();
+    tracker = null;
     emitLog({
       eventName: "pi.session.end",
       severity: "info",
@@ -348,21 +360,22 @@ export default function (pi: ExtensionAPI): void {
         ...(sessionIdRef ? { [ATTR_PI_SESSION_ID]: sessionIdRef } : {}),
       },
     });
-    await shutdownSdk();
-    pi.events.emit("pi-otel:status", { state: "shutdown" });
-    tracker = null;
     // A session transition (/clear, /reload, /resume) shuts this session down and
     // starts another in the same process. Without resetting, the next session
     // wires successfully but never records pi.session.start, while still
     // recording pi.session.end — leaving unpaired session records.
     sessionStartLogged = false;
+    await shutdownSdk();
+    if (current === transition) {
+      pi.events.emit("pi-otel:status", { state: "shutdown" });
+    }
   });
 
   // Anchor exported for the launcher extension. The launcher can call
   // `pi.events.emit("pi-otel:request-status", null)` and we reply with state.
   pi.events.on("pi-otel:request-status", () => {
     pi.events.emit("pi-otel:status", {
-      state: tracker ? "ready" : exportStopped ? "stopped" : "disabled",
+      state: tracker ? "ready" : exportControl.stopped ? "stopped" : "disabled",
       health: getExportHealth(),
     });
   });
@@ -371,25 +384,35 @@ export default function (pi: ExtensionAPI): void {
   // was running. Pending data is flushed best-effort (bounded) and new spans,
   // metrics, and logs are not recorded until `/otel start` resumes export.
   pi.events.on("pi-otel:dashboard-stopped", async () => {
-    exportStopped = true;
+    ++transition;
+    exportControl.stopped = true;
     tracker?.endInteraction();
     tracker = null;
-    await shutdownSdk();
+    const shutdown = shutdownSdk();
     setExportState("stopped");
     pi.events.emit("pi-otel:status", { state: "stopped" });
+    await shutdown;
   });
+
+  async function rewireSdk(cfg: OtelConfig, opts?: { silentSuccess?: boolean }) {
+    const current = ++transition;
+    exportControl.stopped = false;
+    tracker?.endInteraction();
+    tracker = null;
+    setExportState("inactive");
+    await shutdownSdk();
+    if (current === transition) wireSdk(cfg, opts);
+  }
 
   // `/otel start` when no local dashboard came up: resume a runtime-stopped
   // export at the resolved endpoint. A no-op when export was never stopped, so
   // a failed dashboard launch never disturbs a working remote pipeline.
   pi.events.on("pi-otel:resume", async () => {
-    if (!exportStopped || !ctx0) return;
+    if (!exportControl.stopped || !ctx0) return;
     const cfg = resolveConfig(ctx0.cwd);
     // Runtime commands never override otel.enabled=false / PI_OTEL_DISABLED.
     if (!cfg.enabled) return;
-    exportStopped = false;
-    await shutdownSdk();
-    wireSdk(cfg);
+    await rewireSdk(cfg);
   });
 
   // Re-init the SDK when the dashboard becomes available mid-session, or when
@@ -400,7 +423,6 @@ export default function (pi: ExtensionAPI): void {
     if (!ctx0) return;
     const cfg = resolveConfig(ctx0.cwd);
     if (!cfg.enabled) return;
-    exportStopped = false;
     const override = (payload ?? {}) as {
       endpoint?: string;
       protocol?: string;
@@ -411,9 +433,8 @@ export default function (pi: ExtensionAPI): void {
     if (typeof override.protocol === "string" && override.protocol) {
       cfg.protocol = normalizeProtocol(override.protocol);
     }
-    await shutdownSdk();
     // Caller (e.g. /otel start) already notified success; don't clobber it.
-    wireSdk(cfg, { silentSuccess: true });
+    await rewireSdk(cfg, { silentSuccess: true });
   });
 
   // TODO(SPEC §9 q1): inject TRACEPARENT into bash subprocesses once pi

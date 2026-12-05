@@ -25,12 +25,15 @@ for (const name of [
 }
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createHttp2Server } from "node:http2";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { promisify } from "node:util";
 
 // Isolate from any real ~/.pi/agent/settings.json on the machine running tests.
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-otel-agent-"));
@@ -83,7 +86,7 @@ function writeSettings(otel) {
 }
 
 /** A fresh extension instance with a recording fake pi. */
-function boot(cwd) {
+function boot(cwd, factory = extension) {
   const handlers = new Map();
   const channels = new Map();
   const commands = new Map();
@@ -101,7 +104,7 @@ function boot(cwd) {
       },
     },
   };
-  extension(pi);
+  factory(pi);
   const ctx = {
     cwd,
     ui: { notify: (msg, level) => notices.push({ msg, level }) },
@@ -110,6 +113,8 @@ function boot(cwd) {
   return {
     notices,
     session,
+    broadcast: pi.events.emit,
+    onStatus: (handler) => pi.events.on("pi-otel:status", handler),
     fire: async (event, payload = {}) => {
       const handler = handlers.get(event);
       assert.ok(handler, `no handler registered for ${event}`);
@@ -305,6 +310,124 @@ test("shutdown against an endpoint that never answers is bounded", async () => {
     process.env.OTEL_EXPORTER_OTLP_TIMEOUT = "800";
   }
 });
+
+for (const [label, protocol] of [
+  ["a hung HTTP collector", "http/protobuf"],
+  ["an HTTP collector asking for a delayed retry", "http/json"],
+  ["a hung gRPC collector", "grpc"],
+]) {
+  test(`the process exits naturally after shutdown against ${label}`, async () => {
+    const sockets = new Set();
+    const paths = new Set();
+    const server = (protocol === "grpc" ? createHttp2Server : createServer)((req, res) => {
+      paths.add(req.url);
+      req.resume();
+      if (protocol === "http/json") {
+        req.on("end", () => {
+          res.writeHead(503, { "retry-after": "10" });
+          res.end();
+        });
+      }
+    });
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => new Promise((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(resolve);
+    }));
+
+    const cwd = writeSettings({
+      endpoint: `http://127.0.0.1:${server.address().port}`,
+      protocol,
+      logLevel: "debug",
+    });
+    const script = `
+      import { resolveConfig } from ${JSON.stringify(new URL("../dist/config.js", import.meta.url).href)};
+      import { initSdk, shutdownSdk } from ${JSON.stringify(new URL("../dist/otel/sdk.js", import.meta.url).href)};
+      import { emitLifecycleLog } from ${JSON.stringify(new URL("../dist/otel/logs.js", import.meta.url).href)};
+      import { getDurationHistogram } from ${JSON.stringify(new URL("../dist/otel/metrics.js", import.meta.url).href)};
+      const runtime = initSdk(resolveConfig(process.argv[1]));
+      runtime.tracer.startSpan("shutdown-test").end();
+      emitLifecycleLog("shutdown-test", 9, "shutdown test", {});
+      getDurationHistogram().record(1);
+      const start = performance.now();
+      process.on("exit", () => console.log(performance.now() - start));
+      await shutdownSdk();
+    `;
+    const { stdout, stderr } = await promisify(execFile)(
+      process.execPath,
+      ["--input-type=module", "-e", script, cwd],
+      {
+        env: { ...process.env, NODE_USE_ENV_PROXY: "0", OTEL_EXPORTER_OTLP_TIMEOUT: "30000" },
+        timeout: 6000,
+      },
+    );
+    assert.equal(stderr, "", "export errors stay off stderr");
+    assert.equal(paths.size, 3, "all three exporters tried to deliver before shutdown");
+    const exitMs = Number.parseFloat(stdout);
+    assert.ok(exitMs < SHUTDOWN_TIMEOUT_MS + 500, `natural exit took ${exitMs}ms`);
+  });
+}
+
+test("a fresh extension load keeps /otel stop in effect until resumed", async () => {
+  const rx = await startReceiver();
+  closers.push(rx.close);
+  const cwd = writeSettings({ endpoint: rx.endpoint, protocol: "http/protobuf" });
+  const app = boot(cwd);
+  await app.fire("session_start");
+  await app.emit("pi-otel:dashboard-stopped");
+  await app.fire("session_shutdown");
+
+  // Pi reloads its extension modules with a fresh loader and calls the factory again.
+  const { default: reloadedFactory } = await import("../dist/index.js?reload");
+  const reloaded = boot(cwd, reloadedFactory);
+  await reloaded.fire("session_start");
+  assert.equal(getExportHealth().state, "stopped");
+  const requestsAtStop = rx.received.length;
+  await runTurn(reloaded);
+  await sleep(200);
+  assert.equal(rx.received.length, requestsAtStop);
+
+  await reloaded.emit("pi-otel:resume");
+  await runTurn(reloaded);
+  await reloaded.fire("session_shutdown");
+  assert.ok(rx.paths().has("/v1/traces"), "the reloaded extension can resume export");
+});
+
+for (const event of ["pi-otel:resume", "pi-otel:dashboard-ready"]) {
+  for (const ending of ["stop", "session_shutdown"]) {
+    test(`${ending} supersedes an in-flight ${event}`, async () => {
+      const rx = await startReceiver();
+      closers.push(rx.close);
+      const app = boot(writeSettings({ endpoint: rx.endpoint, protocol: "http/protobuf" }));
+      const ready = [];
+      await app.fire("session_start");
+      await app.emit("pi-otel:dashboard-stopped");
+
+      app.onStatus((status) => {
+        if (status.state === "ready") ready.push(status);
+      });
+      app.broadcast(event, { endpoint: rx.endpoint, protocol: "http/protobuf" });
+      if (ending === "stop") {
+        await app.emit("pi-otel:dashboard-stopped");
+        assert.equal(getExportHealth().state, "stopped");
+      } else {
+        await app.fire("session_shutdown");
+        assert.equal(getExportHealth().state, "inactive");
+      }
+      assert.deepEqual(ready, [], "a superseded event must never publish ready");
+
+      // Restore automatic export in this process for the next scenario.
+      await app.fire("session_start");
+      await app.emit("pi-otel:resume");
+      assert.equal(getExportHealth().state, "active", "a fresh resume still works");
+      await app.fire("session_shutdown");
+    });
+  }
+}
 
 for (const [label, settings, env] of [
   ["otel.enabled=false", { enabled: false }, {}],
