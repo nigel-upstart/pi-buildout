@@ -825,6 +825,32 @@ for (const version of patchVersions()) {
         "reload cannot save implicit trust with a pending repository-relative skill",
       );
       assert.equal(await exists(trustFile), false);
+      if (isAtLeast(version, "1.9.0")) {
+        const variable = "PI_REPO_SKILL_TRUST_FIXTURE";
+        const previous = process.env[variable];
+        const configPath = join(agentDir, "repo-skills.json");
+        await writeJson(configPath, { "example.com:pi-skills/fixture": { enabled: [`$${variable}`] } });
+        try {
+          for (const value of ["", root]) {
+            process.env[variable] = value;
+            assert.equal(
+              InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
+                sessionManager,
+                autoTrustOnReloadCwd: cwd,
+                settingsManager: { isProjectTrusted: () => true },
+                runtimeHost: { services: { agentDir } },
+              }),
+              false,
+              "reload cannot save implicit trust when a later expansion could be checkout-relative",
+            );
+          }
+        } finally {
+          if (previous === undefined) delete process.env[variable];
+          else process.env[variable] = previous;
+        }
+        assert.equal(await exists(trustFile), false);
+        await writeJson(configPath, { "example.com:pi-skills/fixture": { enabled } });
+      }
       await writeJson(trustFile, { [await realpath(cwd)]: true });
       assert.deepEqual(await rpcSkills([]), trustedSkills, "the checkout is explicitly trusted");
       assert.deepEqual(await rpcSkills(["--no-skills"]), [], "opt-out still suppresses repo skills");

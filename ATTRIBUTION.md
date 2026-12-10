@@ -860,8 +860,9 @@ catalog activation and leaves the Pi 1.6.0 and 1.7.0 patches unchanged.
 The [integration patch](pi-overlay/versions/1.9.0/integration.patch) modifies Pi's loader, project trust resolver,
 command registration, CLI and TUI dispatch, and skills guide. It rebases the existing 1.8.0 edits onto the 1.9.0 sources
 and reuses the fork's CLI/RPC wrappers unchanged. The generated patch is rebuilt against the pinned npm package; the
-upstream MIT notice remains in `LICENSE`. This port does not adopt automatic catalog activation or vendor unrelated
-upstream changes, and it leaves the older patchsets and development pins unchanged.
+upstream MIT notice remains in `LICENSE`. The 1.9.x port also guards against saving implicit trust when a variable-based
+repository activation could later become checkout-relative. It does not adopt automatic catalog activation or vendor
+unrelated upstream changes, and leaves the older patchsets and development pins unchanged.
 
 ## Pi 1.9.1 `/skills` runtime patch
 
@@ -873,8 +874,8 @@ upstream changes, and it leaves the older patchsets and development pins unchang
 The [integration patch](pi-overlay/versions/1.9.1/integration.patch) rebases the 1.9.0 edits to Pi's loader, project
 trust resolver, command registration, CLI and TUI dispatch, and skills guide. The CLI/RPC wrappers are unchanged copies
 of the fork's replacements. The runtime patch is rebuilt against the exact 1.9.1 npm baseline; the upstream MIT notice
-remains in `LICENSE`. This port does not adopt automatic catalog activation or vendor unrelated upstream changes, and
-does not change the 1.9.0 or earlier patchsets.
+remains in `LICENSE`. It carries the same implicit-trust guard as the 1.9.0 port and does not adopt automatic catalog
+activation or vendor unrelated upstream changes.
 
 ## cross-spawn audit remediation
 

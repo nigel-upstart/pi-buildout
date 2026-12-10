@@ -53,7 +53,9 @@ Pi 1.6.0 builds the shared `skill-management*.ts` modules as-is. Pi 1.7.0 applie
 modules for startup trust discovery and invalid-path diagnostics without changing the 1.6.0 artifacts. Its runtime also
 copies the CLI skill array for each session so mutations do not escape that session, and reuses the existing interactive
 `resolvePath` import. Pi 1.8.0 reuses the 1.7.0 integration patch byte-for-byte; its seam edits match 1.7.0 line for
-line. Pi 1.9.0 and 1.9.1 each rebase the same edits onto their shifted TUI sources. The CLI/RPC wrappers are unchanged.
+line. Pi 1.9.0 and 1.9.1 rebase those edits onto their shifted TUI sources and prevent reload from saving implicit trust
+when a variable-based repository activation could become checkout-relative on a later launch. The CLI/RPC wrappers are
+unchanged.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number

@@ -2,9 +2,10 @@
 
 This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.9.0`. It reuses the shared
 [TypeScript overlay](../../pi-overlay) and existing CLI/RPC wrappers. The
-[1.9.0 integration patch](../../pi-overlay/versions/1.9.0/integration.patch) rebases the 1.8.0 edits without
-changing their behavior: trusted project `.agents/skills/` entries appear in the catalog but stay inactive until
-enabled, and relative repository entries require trust in each checkout.
+[1.9.0 integration patch](../../pi-overlay/versions/1.9.0/integration.patch) rebases the 1.8.0 edits: trusted project
+`.agents/skills/` entries appear in the catalog but stay inactive until enabled. Checkout-relative entries require
+trust in each checkout; reload won't save implicit trust if a variable-based entry could become checkout-relative
+on the next launch.
 
 Apply it from the checkout without installing extensions:
 
