@@ -282,6 +282,7 @@ for (const version of patchVersions()) {
       await Promise.all([
         writeSkill(join(agentDir, "skills", "fixed"), "fixed-choice", "global fixed directory"),
         writeSkill(join(projectConfig, "skills", "fixed"), "fixed-choice", "project fixed directory"),
+        writeSkill(join(cwd, ".agents", "skills", "project-agent"), "project-agent", "project agent directory"),
         writeSkill(
           join(agentDir, "packages", "convention", "skills", "directory"),
           "package-directory",
@@ -412,6 +413,7 @@ for (const version of patchVersions()) {
           "package-directory",
           "package-manifest",
           "package-vs-setting",
+          "project-agent",
           "setting-global",
           "setting-project",
           "settings-choice",
@@ -629,6 +631,7 @@ for (const version of patchVersions()) {
       const untrustedCatalog = await getSkillCatalog({ cwd, agentDir, settingsManager: untrustedSettings });
       const untrustedByName = new Map(untrustedCatalog.map((skill) => [skill.name, skill]));
       assert.equal(untrustedByName.has("package-manifest"), false);
+      assert.equal(untrustedByName.has("project-agent"), false);
       assert.equal(untrustedByName.has("setting-project"), false);
       assert.equal(untrustedByName.get("package-choice")?.description, "global package");
       assert.equal(untrustedByName.get("settings-choice")?.description, "global setting");

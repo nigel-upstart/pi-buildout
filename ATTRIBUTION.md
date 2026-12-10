@@ -848,8 +848,33 @@ documentation as the 1.7.0 entry above (loader, project trust resolver, command 
 the skills guide), now applied to the 1.8.0 files. The CLI/RPC wrappers are unchanged copies of this fork's existing
 replacements. The generated npm runtime patch is rebuilt against the pinned clean release; the upstream MIT notice
 remains in `LICENSE`. No other 1.8.0 runtime behavior is adopted or vendored. The port does not adopt Pi's automatic
-catalog activation and leaves the Pi 1.6.0 and 1.7.0 patches unchanged. This checkout keeps exact-version patches only
-for Pi 1.6.0, 1.7.0, and 1.8.0.
+catalog activation and leaves the Pi 1.6.0 and 1.7.0 patches unchanged.
+
+## Pi 1.9.0 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.9.0` (MIT), <https://github.com/earendil-works/pi>
+- Upstream revision: `1a6ac0bd5f435e21e35f1f9314ac24765664820d` (`v1.9.0`)
+- Inputs: release source archive `pi-1.9.0-source.tar.gz` verified against the published `SHA256SUMS`; npm tarball
+  pinned by SHA-256 and registry integrity
+
+The [integration patch](pi-overlay/versions/1.9.0/integration.patch) modifies Pi's loader, project trust resolver,
+command registration, CLI and TUI dispatch, and skills guide. It rebases the existing 1.8.0 edits onto the 1.9.0 sources
+and reuses the fork's CLI/RPC wrappers unchanged. The generated patch is rebuilt against the pinned npm package; the
+upstream MIT notice remains in `LICENSE`. This port does not adopt automatic catalog activation or vendor unrelated
+upstream changes, and it leaves the older patchsets and development pins unchanged.
+
+## Pi 1.9.1 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.9.1` (MIT), <https://github.com/earendil-works/pi>
+- Upstream revision: `85d8aa1104042064da11f68c1f77cbd931dbb769` (`v1.9.1`)
+- Inputs: release source archive `pi-1.9.1-source.tar.gz` verified against the published `SHA256SUMS`; npm tarball
+  pinned by SHA-256 and registry integrity
+
+The [integration patch](pi-overlay/versions/1.9.1/integration.patch) rebases the 1.9.0 edits to Pi's loader, project
+trust resolver, command registration, CLI and TUI dispatch, and skills guide. The CLI/RPC wrappers are unchanged copies
+of the fork's replacements. The runtime patch is rebuilt against the exact 1.9.1 npm baseline; the upstream MIT notice
+remains in `LICENSE`. This port does not adopt automatic catalog activation or vendor unrelated upstream changes, and
+does not change the 1.9.0 or earlier patchsets.
 
 ## cross-spawn audit remediation
 
@@ -900,9 +925,10 @@ high/critical findings for these selected versions. Dependency only; no minimatc
 - License declared by the package: MIT
 
 [`pi-overlay`](pi-overlay) is the authored form of the `/skills` runtime patch. It generates the current artifacts in
-`patches/pi-1.6.0/`, `patches/pi-1.7.0/`, and `patches/pi-1.8.0/`. It also generated the now-retired artifacts in
-`patches/pi-0.85.1/`, `patches/pi-0.87.1/`, `patches/pi-1.0.3/`, `patches/pi-1.0.4/`, `patches/pi-1.1.0/`,
-`patches/pi-1.3.0/`, `patches/pi-1.4.0/`, `patches/pi-1.5.0/`, and `patches/pi-1.5.2/`.
+`patches/pi-1.6.0/`, `patches/pi-1.7.0/`, `patches/pi-1.8.0/`, `patches/pi-1.9.0/`, and `patches/pi-1.9.1/`. It also
+generated the now-retired artifacts in `patches/pi-0.85.1/`, `patches/pi-0.87.1/`, `patches/pi-1.0.3/`,
+`patches/pi-1.0.4/`, `patches/pi-1.1.0/`, `patches/pi-1.3.0/`, `patches/pi-1.4.0/`, `patches/pi-1.5.0/`, and
+`patches/pi-1.5.2/`.
 
 `pi-overlay/skill-management-core.ts` and `pi-overlay/skill-management.ts` are original code for this repository. They
 are a TypeScript reimplementation of the `dist/core/skill-management.js` previously authored here as JavaScript,

@@ -53,9 +53,9 @@ jobs:
       # one the development dependencies pin.
       - name: Regenerate every version's patch and compare against the committed artifacts
         run: npm run patches:check
-      - name: Verify Pi 1.6.0, 1.7.0, and 1.8.0 catalog, activation, CLI, and bundled entrypoints
+      - name: Verify catalog, activation, CLI, and bundled entrypoints for every supported Pi version
         run: |
-          for version in 1.6.0 1.7.0 1.8.0; do
+          for version in 1.6.0 1.7.0 1.8.0 1.9.0 1.9.1; do
             prefix="$RUNNER_TEMP/pi-skills-test-$version"
             npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
               --registry=https://registry.npmjs.org/ "@earendil-works/pi-coding-agent@$version"
@@ -66,7 +66,7 @@ jobs:
               ln -s "$modules" "$package/node_modules"
             fi
             export PI_SKILLS_TEST_PACKAGES="${PI_SKILLS_TEST_PACKAGES:+$PI_SKILLS_TEST_PACKAGES:}$package"
-            # Runtime tests may skip absent versions locally, but both CI fixtures must match their baselines.
+            # Runtime tests may skip absent versions locally, but every CI fixture must match its baseline.
             node --input-type=module - "$version" <<'JS'
           import { findCleanPackage } from './scripts/skills-patch-packages.mjs';
           const { problem } = await findCleanPackage(process.argv[2]);
