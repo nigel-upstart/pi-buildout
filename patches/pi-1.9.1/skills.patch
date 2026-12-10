@@ -115,10 +115,10 @@ index 379db9e..0146422 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..ced1063
+index 0000000..7c8716e
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,834 @@
+@@ -0,0 +1,848 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -545,11 +545,25 @@ index 0000000..ced1063
 +}
 +/** Check current entries, or also those that could become relative before a later launch. */
 +export function hasRepositoryRelativeSkills(env, cwd, agentDir, { includePotential = false } = {}) {
-+    if (!env.fs.existsSync(env.path.join(agentDir, "repo-skills.json")))
++    const path = env.path.join(agentDir, "repo-skills.json");
++    if (!env.fs.existsSync(path))
 +        return false;
-+    return getActiveSkillEntries(env, { cwd, agentDir }).some(({ scope, source, literal }) => {
-+        if (scope !== "repo" || !looksLikePath(source))
++    const key = resolveRepoKey(env, cwd);
++    if (!key)
++        return false;
++    let config;
++    try {
++        config = readJson(env, path);
++    }
++    catch {
++        // A saved trust decision would survive repair of the repository configuration.
++        return includePotential;
++    }
++    return enabledEntries(config[key]).some((entry) => {
++        const source = sourceOf(entry);
++        if (!source?.trim() || !looksLikePath(source))
 +            return false;
++        const literal = isLiteralEntry(entry);
 +        // A saved trust decision outlives the environment used for this reload.
 +        if (includePotential && !literal && source.search(environmentVariableReference) >= 0 &&
 +            !isAnchoredPath(env, source.trim()))

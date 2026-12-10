@@ -829,17 +829,21 @@ for (const version of patchVersions()) {
         const variable = "PI_REPO_SKILL_TRUST_FIXTURE";
         const previous = process.env[variable];
         const configPath = join(agentDir, "repo-skills.json");
+        const saveImplicitTrust = () =>
+          InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
+            sessionManager,
+            autoTrustOnReloadCwd: cwd,
+            settingsManager: { isProjectTrusted: () => true },
+            runtimeHost: { services: { agentDir } },
+          });
+        await writeFile(configPath, "{");
+        assert.equal(saveImplicitTrust(), false, "a malformed repository config cannot authorize implicit trust");
         await writeJson(configPath, { "example.com:pi-skills/fixture": { enabled: [`$${variable}`] } });
         try {
           for (const value of ["", root]) {
             process.env[variable] = value;
             assert.equal(
-              InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
-                sessionManager,
-                autoTrustOnReloadCwd: cwd,
-                settingsManager: { isProjectTrusted: () => true },
-                runtimeHost: { services: { agentDir } },
-              }),
+              saveImplicitTrust(),
               false,
               "reload cannot save implicit trust when a later expansion could be checkout-relative",
             );
