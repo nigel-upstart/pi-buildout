@@ -282,6 +282,7 @@ for (const version of patchVersions()) {
       await Promise.all([
         writeSkill(join(agentDir, "skills", "fixed"), "fixed-choice", "global fixed directory"),
         writeSkill(join(projectConfig, "skills", "fixed"), "fixed-choice", "project fixed directory"),
+        writeSkill(join(cwd, ".agents", "skills", "project-agent"), "project-agent", "project agent directory"),
         writeSkill(
           join(agentDir, "packages", "convention", "skills", "directory"),
           "package-directory",
@@ -412,6 +413,7 @@ for (const version of patchVersions()) {
           "package-directory",
           "package-manifest",
           "package-vs-setting",
+          "project-agent",
           "setting-global",
           "setting-project",
           "settings-choice",
@@ -629,6 +631,7 @@ for (const version of patchVersions()) {
       const untrustedCatalog = await getSkillCatalog({ cwd, agentDir, settingsManager: untrustedSettings });
       const untrustedByName = new Map(untrustedCatalog.map((skill) => [skill.name, skill]));
       assert.equal(untrustedByName.has("package-manifest"), false);
+      assert.equal(untrustedByName.has("project-agent"), false);
       assert.equal(untrustedByName.has("setting-project"), false);
       assert.equal(untrustedByName.get("package-choice")?.description, "global package");
       assert.equal(untrustedByName.get("settings-choice")?.description, "global setting");
@@ -822,6 +825,36 @@ for (const version of patchVersions()) {
         "reload cannot save implicit trust with a pending repository-relative skill",
       );
       assert.equal(await exists(trustFile), false);
+      if (isAtLeast(version, "1.9.0")) {
+        const variable = "PI_REPO_SKILL_TRUST_FIXTURE";
+        const previous = process.env[variable];
+        const configPath = join(agentDir, "repo-skills.json");
+        const saveImplicitTrust = () =>
+          InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
+            sessionManager,
+            autoTrustOnReloadCwd: cwd,
+            settingsManager: { isProjectTrusted: () => true },
+            runtimeHost: { services: { agentDir } },
+          });
+        await writeFile(configPath, "{");
+        assert.equal(saveImplicitTrust(), false, "a malformed repository config cannot authorize implicit trust");
+        await writeJson(configPath, { "example.com:pi-skills/fixture": { enabled: [`$${variable}`] } });
+        try {
+          for (const value of ["", root]) {
+            process.env[variable] = value;
+            assert.equal(
+              saveImplicitTrust(),
+              false,
+              "reload cannot save implicit trust when a later expansion could be checkout-relative",
+            );
+          }
+        } finally {
+          if (previous === undefined) delete process.env[variable];
+          else process.env[variable] = previous;
+        }
+        assert.equal(await exists(trustFile), false);
+        await writeJson(configPath, { "example.com:pi-skills/fixture": { enabled } });
+      }
       await writeJson(trustFile, { [await realpath(cwd)]: true });
       assert.deepEqual(await rpcSkills([]), trustedSkills, "the checkout is explicitly trusted");
       assert.deepEqual(await rpcSkills(["--no-skills"]), [], "opt-out still suppresses repo skills");

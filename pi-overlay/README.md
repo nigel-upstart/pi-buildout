@@ -2,7 +2,7 @@
 
 The authored form of the `/skills` runtime patch. Reviewed TypeScript here is the source of truth; the artifacts under
 `patches/pi-<version>/` are generated from it. Pi 1.6.0 is the minimum supported version; the overlay targets the exact
-Pi 1.6.0, 1.7.0, and 1.8.0 releases.
+Pi 1.6.0, 1.7.0, 1.8.0, 1.9.0, and 1.9.1 releases.
 
 ## Layout
 
@@ -40,20 +40,22 @@ New logic goes in `skill-management*.ts`. Upstream files get imports and a call 
 
 Measured against each clean package, edits to pre-existing upstream files:
 
-| Pre-existing upstream file                   | 1.6.0  | 1.7.0  | 1.8.0  |
-| -------------------------------------------- | ------ | ------ | ------ |
-| `dist/core/project-trust.js`                 | 0      | 2      | 2      |
-| `dist/core/resource-loader.js`               | 16     | 22     | 22     |
-| `dist/core/slash-commands.js`                | 1      | 1      | 1      |
-| `dist/main.js`                               | 5      | 22     | 22     |
-| `dist/modes/interactive/interactive-mode.js` | 26     | 31     | 31     |
-| **Total**                                    | **48** | **78** | **78** |
+| Pre-existing upstream file                   | 1.6.0  | 1.7.0  | 1.8.0  | 1.9.0  | 1.9.1  |
+| -------------------------------------------- | ------ | ------ | ------ | ------ | ------ |
+| `dist/core/project-trust.js`                 | 0      | 2      | 2      | 2      | 2      |
+| `dist/core/resource-loader.js`               | 16     | 22     | 22     | 22     | 22     |
+| `dist/core/slash-commands.js`                | 1      | 1      | 1      | 1      | 1      |
+| `dist/main.js`                               | 5      | 22     | 22     | 22     | 22     |
+| `dist/modes/interactive/interactive-mode.js` | 26     | 31     | 31     | 31     | 31     |
+| **Total**                                    | **48** | **78** | **78** | **78** | **78** |
 
 Pi 1.6.0 builds the shared `skill-management*.ts` modules as-is. Pi 1.7.0 applies a version-local diff to the copied
 modules for startup trust discovery and invalid-path diagnostics without changing the 1.6.0 artifacts. Its runtime also
 copies the CLI skill array for each session so mutations do not escape that session, and reuses the existing interactive
 `resolvePath` import. Pi 1.8.0 reuses the 1.7.0 integration patch byte-for-byte; its seam edits match 1.7.0 line for
-line. The CLI/RPC wrappers are unchanged.
+line. Pi 1.9.0 and 1.9.1 rebase those edits onto their shifted TUI sources and prevent reload from saving implicit trust
+when a variable-based repository activation could become checkout-relative on a later launch. The CLI/RPC wrappers are
+unchanged.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -92,8 +94,8 @@ before its checkout-relative entries activate. Session inputs expand immediately
 rather than retained as portable spellings. Unset variables remain literal and are named in unresolved-path diagnostics.
 Catalog names and project-trust policy are unchanged.
 
-The Pi 1.6.0, 1.7.0, and 1.8.0 patches include portable path behavior and have no `pre-expansion` migrations. The
-retired patchsets and their upgrade manifests remain in Git history.
+All supported Pi patches include portable path behavior and have no `pre-expansion` migrations. The retired patchsets
+and their upgrade manifests remain in Git history.
 
 ## Source acquisition
 
@@ -101,7 +103,8 @@ Per version, `versions/<version>/upstream.json` pins the inputs. Two properties 
 
 - **The exact upstream commit is published.** Each pinned revision matches [`ATTRIBUTION.md`](../ATTRIBUTION.md). Pi
   1.6.0 pins release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`; Pi 1.7.0 pins
-  `fb0fe823539f6d04850f6e34748c01f01f212e1f`; Pi 1.8.0 pins `867444aa64f64a5dd69efe74a620530fa5fd37ea`.
+  `fb0fe823539f6d04850f6e34748c01f01f212e1f`; Pi 1.8.0 pins `867444aa64f64a5dd69efe74a620530fa5fd37ea`; Pi 1.9.0 pins
+  `1a6ac0bd5f435e21e35f1f9314ac24765664820d`; Pi 1.9.1 pins `85d8aa1104042064da11f68c1f77cbd931dbb769`.
 - **Upstream ships a deterministic source archive.** Each GitHub release carries `pi-<version>-source.tar.gz` (built by
   upstream's `scripts/create-source-archive.sh`) alongside a `SHA256SUMS`. GitHub's _auto-generated_ tag tarballs are
   not byte-stable and are deliberately not used.
@@ -123,7 +126,7 @@ with the small wrappers in `replacements/`; baseline hashes come from the npm ta
 RPC wrapper preserves upstream's process markers and HTTP-dispatcher setup. Each supported version carries its own
 copies of the identical CLI/RPC wrappers.
 
-`workspaceBuildOrder` follows upstream's root build script. Pi 1.6.0, 1.7.0, and 1.8.0 use the same order, starting with
+`workspaceBuildOrder` follows upstream's root build script. All supported versions use the same order, starting with
 `packages/telemetry` and `packages/schema` before `packages/chord`.
 
 `npm run patches:build` and `npm run patches:check` pass `--all`, so every version under `versions/` is regenerated and

@@ -1,0 +1,759 @@
+diff --git a/docs/skills.md b/docs/skills.md
+index ab6f37e..9934606 100644
+--- a/docs/skills.md
++++ b/docs/skills.md
+@@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
+ 
+ ## Understand how skills load
+ 
+-At startup, Pi scans configured skill locations and adds each skill’s name, description, and path to the system prompt. It does not add the full instructions.
++Pi starts with no active skills. Configured skill locations form a catalog, but catalog entries are not added to the system prompt unless they are explicitly [activated](#activate-skills).
+ 
+-When a task matches, the model reads `SKILL.md` and follows its instructions. This keeps detailed guidance out of context until it is needed. A model might fail to load a relevant skill, so use `/skill:name` when you need to force it.
++At startup, Pi resolves the active skills and adds each active skill’s name, description, and path to the system prompt. It does not add the full instructions.
++
++When a task matches, the model reads `SKILL.md` and follows its instructions. This keeps detailed guidance out of context until it is needed. A model might fail to load a relevant skill, so use `/skill:name` when you need to force it. Only active skills register `/skill:name` commands.
+ 
+ Arguments after `/skill:name` are appended to the loaded instructions as a user request:
+ 
+@@ -56,14 +58,84 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
+ 
+ ## Add it to Pi
+ 
+-Place the skill in your user or project skills directory. Directories containing `SKILL.md` are discovered recursively.
++Place the skill in your user or project skills directory to add it to the catalog. Directories containing `SKILL.md` are discovered recursively.
+ 
+ Pi also supports the Agent Skills locations `~/.agents/skills/` and `.agents/skills/`. Project `.agents/skills/` directories are discovered from the working directory through its ancestors, stopping at the repository root when one exists.
+ 
+ Pi accepts some standalone Markdown skills, but a directory containing `SKILL.md` is the portable form and should be preferred. See [Settings](settings.md#resources) and [Pi Packages](packages.md) for additional locations.
+ 
++Catalog sources are considered in this order; name collisions keep the first skill found:
++
++- Global directories: `~/.pi/agent/skills/` and `~/.agents/skills/`
++- Trusted project directories: `.pi/skills/` in the working directory, and `.agents/skills/` in the working directory and its ancestors (up to the repository root when there is one)
++- Packages: `skills/` directories or `pi.skills` entries in `package.json`; project packages require trust
++- Settings: the global `skills` array and, when trusted, the project `skills` array; entries may be files or directories and use package-manager precedence within this group
++
+ Project skills can instruct the model to run scripts or modify files. Review unfamiliar skills and their supporting files before granting project trust.
+ 
++## Activate skills
++
++A catalog skill enters the system prompt only when it is active. Active skills come from:
++
++- Session/CLI: `--skill <path>` (repeatable, additive even with `--no-skills`) or `/skills add <name> --session`
++- Global: `~/.pi/agent/skills.json`
++- Repository: `~/.pi/agent/repo-skills.json`, keyed by git repository identity
++
++Package- and settings-provided skills that previously loaded automatically must now be enabled in `~/.pi/agent/skills.json` or the applicable entry in `~/.pi/agent/repo-skills.json`. Use `pi skills list` to find catalog skill names.
++
++Enable global skills with `~/.pi/agent/skills.json`:
++
++```json
++{
++  "enabled": [
++    "~/.agents/skills/code-review-and-quality",
++    { "source": "~/.agents/skills/browser-testing-with-devtools" }
++  ]
++}
++```
++
++Enable repository-scoped skills with `~/.pi/agent/repo-skills.json`:
++
++```json
++{
++  "github.com:earendil-works/pi": {
++    "enabled": ["~/.agents/skills/pi-development"]
++  },
++  "local:~/Documents/repos/private-tool": {
++    "enabled": ["~/.agents/skills/private-tool"]
++  }
++}
++```
++
++Repository keys are resolved from git remotes in this order: `upstream`, then `origin`, then the first configured remote. Remote URLs are normalized so `git@github.com:earendil-works/pi.git`, `https://github.com/earendil-works/pi`, and `ssh://git@github.com/earendil-works/pi.git` all become `github.com:earendil-works/pi`. Non-default ports stay part of the key. If no remote exists, Pi falls back to `local:<repo-root-relative-to-$HOME>`, such as `local:~/Documents/repos/private-tool`.
++
++Manage activation with either the interactive `/skills` command or the one-shot CLI:
++
++```text
++/skills active
++/skills list
++/skills search browser
++/skills add browser-testing-with-devtools --session
++/skills add browser-testing-with-devtools --repo
++/skills remove browser-testing-with-devtools --global
++/skills reload
++
++pi skills active
++pi skills list
++pi skills search browser
++pi skills add browser-testing-with-devtools --global
++pi skills add browser-testing-with-devtools --repo
++pi skills remove browser-testing-with-devtools --repo
++```
++
++`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries.
++
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++
++If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
++
++Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load. This flag does not let reload silently save project trust when repository-relative skills would load on a subsequent run.
++
+ ## Write portable frontmatter
+ 
+ The Agent Skills specification defines these fields:
+@@ -86,7 +158,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
+ 
+ ## Validate and share a skill
+ 
+-Run Pi from a location where the skill is discoverable, then inspect the startup diagnostics and `/skill:name` command. Run `/reload` after editing a skill during an active session.
++Run Pi from a location where the skill is discoverable, confirm it appears in `pi skills list`, activate it, then inspect the startup diagnostics and `/skill:name` command. Run `/reload` after editing a skill during an active session.
+ 
+ Use a [Pi package](packages.md) to distribute one or more skills through npm or git. Keep environment setup inside the skill and declare any required runtime dependencies in the package.
+ 
+diff --git a/src/core/project-trust.ts b/src/core/project-trust.ts
+index b6f571a..b4109d7 100644
+--- a/src/core/project-trust.ts
++++ b/src/core/project-trust.ts
+@@ -17,6 +17,7 @@ export interface ResolveProjectTrustedOptions {
+ 	trustStore: ProjectTrustStore;
+ 	trustOverride?: boolean;
+ 	defaultProjectTrust?: DefaultProjectTrust;
++	additionalTrustRequiringResources?: boolean;
+ 	extensionsResult?: LoadExtensionsResult;
+ 	projectTrustContext: ProjectTrustContext;
+ 	onExtensionError?: (message: string) => void;
+@@ -49,7 +50,7 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
+ 	if (options.trustOverride !== undefined) {
+ 		return options.trustOverride;
+ 	}
+-	if (!hasTrustRequiringProjectResources(options.cwd)) {
++	if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
+ 		return options.trustStore.get(options.cwd) ?? true;
+ 	}
+ 
+diff --git a/src/core/resource-loader.ts b/src/core/resource-loader.ts
+index 632ceee..a861f1d 100644
+--- a/src/core/resource-loader.ts
++++ b/src/core/resource-loader.ts
+@@ -37,6 +37,7 @@ import type { PromptTemplate } from "./prompt-templates.ts";
+ import { loadPromptTemplates } from "./prompt-templates.ts";
+ import { SettingsManager } from "./settings-manager.ts";
+ import type { Skill } from "./skills.ts";
++import { resolveActiveSkillPaths } from "./skill-management.ts";
+ import { loadSkills } from "./skills.ts";
+ import {
+ 	BUILTIN_PATH_PREFIX,
+@@ -314,6 +315,7 @@ export interface DefaultResourceLoaderOptions {
+ 	onPackageProgress?: ProgressCallback;
+ 	additionalExtensionPaths?: string[];
+ 	additionalSkillPaths?: string[];
++	projectTrustIsImplicit?: boolean;
+ 	additionalPromptTemplatePaths?: string[];
+ 	additionalThemePaths?: string[];
+ 	extensionFactories?: InlineExtension[];
+@@ -354,6 +356,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private packageManager: DefaultPackageManager;
+ 	private additionalExtensionPaths: string[];
+ 	private additionalSkillPaths: string[];
++	private readonly projectTrustIsImplicit: boolean;
+ 	private additionalPromptTemplatePaths: string[];
+ 	private additionalThemePaths: string[];
+ 	private extensionFactories: InlineExtension[];
+@@ -388,6 +391,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private extensionsResult: LoadExtensionsResult;
+ 	private skills: Skill[];
+ 	private skillDiagnostics: ResourceDiagnostic[];
++	private activeSkillDiagnostics: ResourceDiagnostic[] = [];
+ 	private prompts: PromptTemplate[];
+ 	private promptDiagnostics: ResourceDiagnostic[];
+ 	private themes: Theme[];
+@@ -424,6 +428,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		this.packageManager.setProgressCallback(options.onPackageProgress);
+ 		this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
+ 		this.additionalSkillPaths = options.additionalSkillPaths ?? [];
++		this.projectTrustIsImplicit = options.projectTrustIsImplicit ?? false;
+ 		this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
+ 		this.additionalThemePaths = options.additionalThemePaths ?? [];
+ 		this.noExtensions = options.noExtensions ?? false;
+@@ -467,7 +472,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	}
+ 
+ 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
+-		return { skills: this.skills, diagnostics: this.skillDiagnostics };
++		return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+ 	}
+ 
+ 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
+@@ -636,12 +641,25 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
+ 		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
+ 
+-		const skillPaths = this.noSkills
+-			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
+-			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
++		// Discovered skills are catalog entries, not active until explicitly enabled.
++		const activeSkills = this.noSkills
++			? { paths: [], diagnostics: [] }
++			: await resolveActiveSkillPaths({
++					cwd: this.cwd,
++					agentDir: this.agentDir,
++					settingsManager: this.settingsManager,
++					projectTrustIsImplicit: this.projectTrustIsImplicit,
++					resolvedSkillResources: resolvedPaths.skills,
++					resolveResourcePath: (p) => this.resolveResourcePath(p),
++				});
++		const skillPaths = this.mergePaths(
++			[...cliEnabledSkills, ...activeSkills.paths],
++			this.additionalSkillPaths,
++		);
+ 
+ 		this.lastSkillPaths = skillPaths;
+ 		this.updateSkillsFromPaths(skillPaths, metadataByPath);
++		this.activeSkillDiagnostics = activeSkills.diagnostics;
+ 		for (const p of this.additionalSkillPaths) {
+ 			if (isLocalPath(p)) {
+ 				const resolved = this.resolveResourcePath(p);
+diff --git a/src/core/skill-management-core.ts b/src/core/skill-management-core.ts
+index 1617398..c82ea56 100644
+--- a/src/core/skill-management-core.ts
++++ b/src/core/skill-management-core.ts
+@@ -97,8 +97,11 @@ export type SkillScope = "global" | "repo" | "session";
+ export type ActiveSkillEntry = {
+   scope: "global" | "repo";
+   source: string;
++  literal?: true;
+ };
+ 
++type PersistedSkillSource = string | { source: string; literal: true };
++
+ export type SkillCommandOptions = {
+   cwd: string;
+   agentDir: string;
+@@ -296,6 +299,19 @@ export function looksLikePath(value: string): boolean {
+ 
+ const environmentVariableReference = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
+ 
++/** Store resolved literal dollars without altering how existing string entries expand. */
++function literalPath(source: string): PersistedSkillSource {
++  return source.search(environmentVariableReference) === -1 ? source : { source, literal: true };
++}
++
++function isLiteralEntry(entry: unknown): boolean {
++  return isObjectRecord(entry) && entry.literal === true;
++}
++
++function expandSavedPath(env: SkillEnvironment, source: string, literal = false): string {
++  return (literal ? source : expandEnvironmentVariables(env, source).value).trim();
++}
++
+ /**
+  * Expands `$NAME` and `${NAME}` references in a skill path.
+  *
+@@ -317,7 +333,9 @@ export function expandEnvironmentVariables(env: SkillEnvironment, input: string)
+ 
+ /** Resolves a path-like skill source to the absolute path it names, expanding variables and `~`. */
+ function resolveSkillPath(env: SkillEnvironment, source: string, cwd: string): string {
+-  return env.resolvePath(expandEnvironmentVariables(env, source).value, cwd, { trim: true });
++  const expanded = expandEnvironmentVariables(env, source).value.trim();
++  if (!expanded) throw new Error("Skill path expands to an empty string");
++  return env.resolvePath(expanded, cwd, { trim: true });
+ }
+ 
+ /** Pi expands a tilde followed by a backslash only on Windows. */
+@@ -327,7 +345,7 @@ function isTildePath(env: SkillEnvironment, value: string): boolean {
+ 
+ /** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file:` URL. */
+ function isAnchoredPath(env: SkillEnvironment, value: string): boolean {
+-  return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file:");
++  return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file://");
+ }
+ 
+ /** The checkout root for `cwd`; relative repository entries resolve against it. */
+@@ -354,18 +372,23 @@ type EntryContext = { cwd: string; scope: SkillScope; repoRoot: string | undefin
+  * is expanded each time skills load rather than frozen at add time, and any other path is stored absolute,
+  * under `~` when it is in the home directory.
+  */
+-function persistedForm(env: SkillEnvironment, source: string, resolvedPath: string, context: EntryContext): string {
++function persistedForm(
++  env: SkillEnvironment,
++  source: string,
++  resolvedPath: string,
++  context: EntryContext,
++): PersistedSkillSource {
+   const repoRelative =
+     context.scope === "repo" && context.repoRoot !== undefined
+       ? pathInside(env, context.repoRoot, resolvedPath)
+       : undefined;
+   if (repoRelative !== undefined) {
+-    return repoRelative === "" ? "." : looksLikePath(repoRelative) ? repoRelative : `./${repoRelative}`;
++    return literalPath(repoRelative === "" ? "." : looksLikePath(repoRelative) ? repoRelative : `./${repoRelative}`);
+   }
+   const typed = source.trim();
+   if (isPortableSpelling(env, typed)) return typed;
+   const home = pathInside(env, env.homedir(), resolvedPath);
+-  return home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`;
++  return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
+ }
+ 
+ /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
+@@ -402,18 +425,19 @@ function unresolvedEntryHint(
+   env: SkillEnvironment,
+   source: string,
+   scope: ActiveSkillEntry["scope"],
++  literal?: true,
+ ): string | undefined {
+   if (!looksLikePath(source)) return undefined;
+-  const unset = unsetVariableHint(env, source);
++  const unset = literal ? undefined : unsetVariableHint(env, source);
+   if (unset !== undefined) return unset;
+-  if (isAnchoredPath(env, expandEnvironmentVariables(env, source).value.trim())) return undefined;
++  if (isAnchoredPath(env, expandSavedPath(env, source, literal))) return undefined;
+   return scope === "repo"
+     ? "relative repository paths resolve against the root of the current checkout"
+     : "relative paths resolve against the working directory; remove it, then add it again to store its absolute path";
+ }
+ 
+ function unresolvedSkillDiagnostic(env: SkillEnvironment, entry: ActiveSkillEntry): SkillDiagnostic {
+-  const hint = unresolvedEntryHint(env, entry.source, entry.scope);
++  const hint = unresolvedEntryHint(env, entry.source, entry.scope, entry.literal);
+   return {
+     type: "warning",
+     message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
+@@ -445,23 +469,29 @@ function normalizePersistedSource(
+   env: SkillEnvironment,
+   source: string | undefined,
+   context: EntryContext,
++  literal?: boolean,
+ ): string | undefined {
+   if (!source) return undefined;
+   if (!looksLikePath(source)) return source;
+-  const value = expandEnvironmentVariables(env, source).value.trim();
+-  const path =
+-    context.scope === "repo" && context.repoRoot !== undefined && !isAnchoredPath(env, value)
+-      ? env.path.resolve(context.repoRoot, value)
+-      : env.resolvePath(value, context.cwd, { trim: true });
+-  return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
++  const value = expandSavedPath(env, source, literal);
++  if (!value) return undefined;
++  try {
++    const path =
++      context.scope === "repo" && context.repoRoot !== undefined && !isAnchoredPath(env, value)
++        ? env.path.resolve(context.repoRoot, value)
++        : env.resolvePath(value, context.cwd, { trim: true });
++    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
++  } catch {
++    return undefined;
++  }
+ }
+ 
+ export function updatePersistedSkill(
+   env: SkillEnvironment,
+   action: "add" | "remove",
+-  source: string,
++  source: PersistedSkillSource,
+   scope: SkillScope,
+-  options: { cwd: string; agentDir: string; resolvedPath?: string },
++  options: { cwd: string; agentDir: string; resolvedPath?: string; exactLiteralSource?: string },
+ ): boolean {
+   const location = configLocation(env, scope, options.cwd, options.agentDir);
+   const path = location.path;
+@@ -475,11 +505,16 @@ export function updatePersistedSkill(
+   // Only persisted/raw spellings expand variables. A command's already-resolved path may contain literal `$`.
+   const key =
+     options.resolvedPath === undefined
+-      ? normalizePersistedSource(env, source, context)
++      ? normalizePersistedSource(env, sourceOf(source), context, isLiteralEntry(source))
+       : env.fs.existsSync(options.resolvedPath)
+         ? env.fs.realpathSync(options.resolvedPath)
+         : options.resolvedPath;
+-  const matches = (entry: unknown): boolean => normalizePersistedSource(env, sourceOf(entry), context) === key;
++  const matchesPath = (entry: unknown): boolean => {
++    const stored = sourceOf(entry);
++    return key === undefined
++      ? action === "remove" && stored === source
++      : normalizePersistedSource(env, stored, context, isLiteralEntry(entry)) === key;
++  };
+ 
+   return withSkillConfigLock(env, path, () => {
+     const config = readJson(env, path);
+@@ -487,6 +522,12 @@ export function updatePersistedSkill(
+     const target: JsonRecord = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
+ 
+     const enabled = enabledEntries(target);
++    const exactSource = options.exactLiteralSource;
++    const matchesLiteral = (entry: unknown): boolean => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
++    // Prefer the exact literal entry over another entry whose path matches only after expansion.
++    const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral)
++      ? matchesLiteral
++      : matchesPath;
+     const matched = enabled.some(matches);
+     if (action === "remove" && !matched) return false;
+ 
+@@ -500,7 +541,7 @@ export function updatePersistedSkill(
+ }
+ 
+ /**
+- * Removes a persisted entry by its normalized form first, then by each other reading of a bare name.
++ * Removes a persisted entry by exact literal spelling or normalized path, then tries repository and bare-name aliases.
+  *
+  * A bare name is stored as the catalog name, or as the path it named when that path existed at add time.
+  * Whether the path exists now says nothing about which form was stored: the path may have been deleted, or an
+@@ -514,14 +555,17 @@ function removePersistedSkill(
+   scope: SkillScope,
+   options: { cwd: string; agentDir: string },
+ ): boolean {
+-  const candidates = looksLikePath(source)
+-    ? [target]
+-    : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
+-  return [...new Set(candidates)].some((candidate) =>
+-    updatePersistedSkill(env, "remove", candidate, scope, {
+-      ...options,
+-      ...(looksLikePath(candidate) ? { resolvedPath: candidate } : {}),
+-    }),
++  const pathLike = looksLikePath(source);
++  const candidates = pathLike ? [target] : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
++  return (
++    [...new Set(candidates)].some((candidate) =>
++      updatePersistedSkill(env, "remove", candidate, scope, {
++        ...options,
++        exactLiteralSource: source,
++        ...(looksLikePath(candidate) ? { resolvedPath: candidate } : {}),
++      }),
++    ) ||
++    (scope === "repo" && pathLike && updatePersistedSkill(env, "remove", source, scope, options))
+   );
+ }
+ 
+@@ -540,22 +584,56 @@ export function getActiveSkillEntries(
+     }
+   };
+ 
+-  for (const source of enabledEntries(safeRead(env.path.join(agentDir, "skills.json")))) {
+-    const value = sourceOf(source);
+-    if (value) entries.push({ scope: "global", source: value });
+-  }
++  const addEntries = (scope: ActiveSkillEntry["scope"], config: unknown): void => {
++    for (const entry of enabledEntries(config)) {
++      const source = sourceOf(entry);
++      if (source === undefined) continue;
++      if (source.trim()) entries.push(isLiteralEntry(entry) ? { scope, source, literal: true } : { scope, source });
++      else onWarn?.(`Ignoring an empty active skill path in ${scope} scope`);
++    }
++  };
++  addEntries("global", safeRead(env.path.join(agentDir, "skills.json")));
+ 
+   const key = resolveRepoKey(env, cwd);
+   if (key) {
+     const config = safeRead(env.path.join(agentDir, "repo-skills.json"));
+-    for (const source of enabledEntries(config[key])) {
+-      const value = sourceOf(source);
+-      if (value) entries.push({ scope: "repo", source: value });
+-    }
++    addEntries("repo", config[key]);
+   }
+   return entries;
+ }
+ 
++/** Check current entries, or also those that could become relative before a later launch. */
++export function hasRepositoryRelativeSkills(
++  env: SkillEnvironment,
++  cwd: string,
++  agentDir: string,
++  { includePotential = false }: { includePotential?: boolean } = {},
++): boolean {
++  const path = env.path.join(agentDir, "repo-skills.json");
++  if (!env.fs.existsSync(path)) return false;
++  const key = resolveRepoKey(env, cwd);
++  if (!key) return false;
++  let config: JsonRecord;
++  try {
++    config = readJson(env, path);
++  } catch {
++    // A saved trust decision would survive repair of the repository configuration.
++    return includePotential;
++  }
++  return enabledEntries(config[key]).some((entry) => {
++    const source = sourceOf(entry);
++    if (!source?.trim() || !looksLikePath(source)) return false;
++    const literal = isLiteralEntry(entry);
++    // A saved trust decision outlives the environment used for this reload.
++    if (
++      includePotential && !literal && source.search(environmentVariableReference) >= 0 &&
++      !isAnchoredPath(env, source.trim())
++    ) return true;
++    const expanded = expandSavedPath(env, source, literal);
++    return expanded !== "" && !isAnchoredPath(env, expanded);
++  });
++}
++
+ function getProjectAgentSkillDirs(env: SkillEnvironment, cwd: string): string[] {
+   const dirs: string[] = [];
+   const repoRoot = git(env, cwd, ["rev-parse", "--show-toplevel"]);
+@@ -714,7 +792,7 @@ function persistedAddForm(
+   target: string,
+   scope: "global" | "repo",
+   cwd: string,
+-): string {
++): PersistedSkillSource {
+   if (!looksLikePath(source) && target === source) return source;
+   return persistedForm(env, source, target, {
+     cwd,
+@@ -742,8 +820,17 @@ async function runMutationCommand(
+   // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
+   // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
+   const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
+-  const target =
+-    resolution?.normalized ?? (looksLikePath(source) ? resolveSkillPath(env, source, options.cwd) : source);
++  let target = resolution?.normalized ?? source;
++  if (command === "remove" && looksLikePath(source)) {
++    try {
++      target = resolveSkillPath(env, source, options.cwd);
++    } catch (error) {
++      if (scope === "session" || !updatePersistedSkill(env, "remove", source, scope, { ...options, exactLiteralSource: source })) {
++        throw error;
++      }
++      return { exitCode: 0, lines: [`Disabled ${source} for ${scope} scope.`] };
++    }
++  }
+   if (!target) throw new Error(`Skill source is invalid: ${source}`);
+   if (command === "add" && !resolution?.resolved) {
+     throw new Error(skillNotFoundMessage(env, source));
+@@ -812,6 +899,8 @@ export type ActiveSkillPathsContext = {
+   cwd: string;
+   agentDir: string;
+   settingsManager?: SettingsManagerLike;
++  /** The host found no trust-requiring resources when the session began; new repository paths still need trust. */
++  projectTrustIsImplicit?: boolean;
+   /** Package resources already resolved by the resource loader for its current reload. */
+   resolvedSkillResources?: readonly ResolvedSkillResource[];
+   resolveResourcePath: (path: string) => string;
+@@ -860,12 +949,13 @@ export async function resolveActiveSkillPaths(
+ 
+   let repoRoot: { value: string | undefined } | undefined;
+   const entryPath = (entry: ActiveSkillEntry): string | undefined => {
+-    const value = expandEnvironmentVariables(env, entry.source).value.trim();
++    const value = expandSavedPath(env, entry.source, entry.literal);
++    if (!value) throw new Error("path expands to an empty string");
+     if (entry.scope === "repo" && !isAnchoredPath(env, value)) {
+-      if (!manager.isProjectTrusted()) {
++      if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
+         diagnostics.push({
+           type: "warning",
+-          message: "Repository-relative active skill requires project trust",
++          message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
+           path: entry.source,
+         });
+         return undefined;
+@@ -883,10 +973,18 @@ export async function resolveActiveSkillPaths(
+       else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
+       continue;
+     }
+-    const path = entryPath(entry);
+-    if (path === undefined) continue;
+-    if (env.fs.existsSync(path)) paths.push(path);
+-    else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++    try {
++      const path = entryPath(entry);
++      if (path === undefined) continue;
++      if (env.fs.existsSync(path)) paths.push(path);
++      else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++    } catch (error) {
++      diagnostics.push({
++        type: "warning",
++        message: `Active skill path is invalid: ${error instanceof Error ? error.message : String(error)}`,
++        path: entry.source,
++      });
++    }
+   }
+ 
+   return { paths, diagnostics };
+@@ -935,6 +1033,7 @@ export type InteractiveSkillsContext = {
+   resolveResourcePath: (path: string) => string;
+   /** True while the agent is streaming or compacting, when a reload must be deferred. */
+   isBusy: () => boolean;
++  isCurrentSession: () => boolean;
+   reload: () => Promise<void>;
+   showWarning: (message: string) => void;
+   showError: (message: string) => void;
+@@ -1024,6 +1123,7 @@ export async function handleSkillsInteractive(
+ 
+   const { cwd, agentDir, settingsManager } = context;
+   const result = await runSkillsCommand(env, args, { cwd, agentDir, settingsManager, allowSession: true });
++  if (!context.isCurrentSession()) return;
+   if (result.exitCode !== 0) {
+     context.showWarning(result.lines.join("\n"));
+     return;
+@@ -1048,5 +1148,5 @@ export async function handleSkillsInteractive(
+     }
+   }
+ 
+-  if (lines.length > 0) context.showOutput(lines.join("\n"));
++  if (lines.length > 0 && context.isCurrentSession()) context.showOutput(lines.join("\n"));
+ }
+diff --git a/src/core/skill-management.ts b/src/core/skill-management.ts
+index 227727e..a5da2cc 100644
+--- a/src/core/skill-management.ts
++++ b/src/core/skill-management.ts
+@@ -90,6 +90,14 @@ export function getActiveSkillEntries(options: ActiveSkillEntriesOptions): Activ
+   return core.getActiveSkillEntries(env, options);
+ }
+ 
++export function hasRepositoryRelativeSkills(
++  cwd: string,
++  agentDir: string,
++  options?: { includePotential?: boolean },
++): boolean {
++  return core.hasRepositoryRelativeSkills(env, cwd, agentDir, options);
++}
++
+ export async function getSkillCatalog(options: {
+   cwd: string;
+   agentDir: string;
+diff --git a/src/core/slash-commands.ts b/src/core/slash-commands.ts
+index 97b2caa..595b12d 100644
+--- a/src/core/slash-commands.ts
++++ b/src/core/slash-commands.ts
+@@ -40,5 +40,6 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
+ 	{ name: "compact", description: "Manually compact the session context" },
+ 	{ name: "resume", description: "Resume another session" },
+ 	{ name: "reload", description: "Reload keybindings, extensions, skills, prompts, themes, and context files" },
++	{ name: "skills", description: "List and manage active skills", argumentHint: "<active|list|search|add|remove|reload>" },
+ 	{ name: "quit", description: `Quit ${APP_NAME}` },
+ ];
+diff --git a/src/main.ts b/src/main.ts
+index dbd72f5..288f36f 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -50,6 +50,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
+ import type { InlineExtension } from "./core/extensions/types.ts";
+ import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+ import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
++import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
+ import { ModelRuntime } from "./core/model-runtime.ts";
+ import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
+ import type { ProgressEvent } from "./core/package-manager.ts";
+@@ -675,6 +676,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 		return;
+ 	}
+ 
++	if (args[0] === "skills") {
++		await handleSkillsCli({ args: args.slice(1), cwd, agentDir, settingsManager: bootstrapSettingsManager });
++		return;
++	}
++
+ 	const parsed = parseArgs(args);
+ 	if (parsed.diagnostics.length > 0) {
+ 		for (const d of parsed.diagnostics) {
+@@ -786,8 +792,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 
+ 	const trustStore = new ProjectTrustStore(agentDir);
+ 	const sessionCwd = sessionManager.getCwd();
++	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
+ 	const autoTrustOnReloadCwd =
+-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
++		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd) &&
++		!hasRepositorySkillResources(sessionCwd)
+ 			? sessionCwd
+ 			: undefined;
+ 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
+@@ -817,12 +825,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 		const isInitialRuntime = sessionStartEvent === undefined;
+ 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
+ 		const cachedProjectTrust = projectTrustByCwd.get(cwd);
+-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
++		const repositorySkillResources = hasRepositorySkillResources(cwd);
++		const hasTrustRequiringResources = repositorySkillResources || hasTrustRequiringProjectResources(cwd);
+ 		const shouldResolveProjectTrust =
+ 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
+-		const projectTrusted = shouldResolveProjectTrust
+-			? false
+-			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
++		const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
++			(shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
++		const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
+ 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+ 		const services = await createAgentSessionServices({
+ 			cwd,
+@@ -838,6 +847,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 								trustStore,
+ 								trustOverride: parsed.projectTrustOverride,
+ 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
++								additionalTrustRequiringResources: repositorySkillResources,
+ 								extensionsResult,
+ 								projectTrustContext:
+ 									projectTrustContext ??
+@@ -858,7 +868,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 				packageCommandOutput,
+ 				onPackageProgress,
+ 				additionalExtensionPaths: resolvedExtensionPaths,
+-				additionalSkillPaths: resolvedSkillPaths,
++				additionalSkillPaths: resolvedSkillPaths?.slice(),
++				projectTrustIsImplicit: configuredProjectTrust == null && !hasTrustRequiringResources,
+ 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+ 				additionalThemePaths: resolvedThemePaths,
+ 				noExtensions: parsed.noExtensions,
+diff --git a/src/modes/interactive/interactive-mode.ts b/src/modes/interactive/interactive-mode.ts
+index 56962f8..920b807 100644
+--- a/src/modes/interactive/interactive-mode.ts
++++ b/src/modes/interactive/interactive-mode.ts
+@@ -129,6 +129,7 @@ import {
+ 	type UsageEntry,
+ } from "../../core/session-manager.ts";
+ import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
++import { handleSkillsInteractive, hasRepositoryRelativeSkills } from "../../core/skill-management.ts";
+ import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
+ import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+@@ -3556,6 +3557,11 @@ export class InteractiveMode {
+ 				await this.handleReloadCommand();
+ 				return;
+ 			}
++			if (text === "/skills" || text.startsWith("/skills ")) {
++				this.editor.setText("");
++				await this.handleSkillsCommand(text);
++				return;
++			}
+ 			if (text === "/debug") {
+ 				this.handleDebugCommand();
+ 				this.editor.setText("");
+@@ -5618,7 +5624,8 @@ export class InteractiveMode {
+ 
+ 	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
+ 		const cwd = this.sessionManager.getCwd();
+-		if (this.autoTrustOnReloadCwd !== cwd) {
++		// Even with --no-skills, a saved decision would authorize repository skills on the next launch.
++		if (this.autoTrustOnReloadCwd !== cwd || hasRepositoryRelativeSkills(cwd, this.runtimeHost.services.agentDir, { includePotential: true })) {
+ 			return false;
+ 		}
+ 		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
+@@ -6776,6 +6783,29 @@ export class InteractiveMode {
+ 	// Command handlers
+ 	// =========================================================================
+ 
++	private async handleSkillsCommand(text: string): Promise<void> {
++		const session = this.session;
++		const sessionId = session.sessionManager.getSessionId();
++		const cwd = session.sessionManager.getCwd();
++		await handleSkillsInteractive(text, {
++			cwd,
++			agentDir: getAgentDir(),
++			settingsManager: this.settingsManager,
++			additionalSkillPaths: (session.resourceLoader as { additionalSkillPaths?: string[] }).additionalSkillPaths,
++			resolveResourcePath: (p) => resolvePath(p, cwd),
++			isBusy: () => session.isStreaming || session.isCompacting,
++			isCurrentSession: () => this.session === session && this.sessionManager.getSessionId() === sessionId,
++			reload: () => this.handleReloadCommand(),
++			showWarning: (message) => this.showWarning(message),
++			showError: (message) => this.showError(message),
++			showOutput: (message) => {
++				this.chatContainer.addChild(new Spacer(1));
++				this.chatContainer.addChild(new Text(message, 1, 0));
++				this.ui.requestRender();
++			},
++		});
++	}
++
+ 	private async handleReloadCommand(): Promise<void> {
+ 		if (this.session.isStreaming) {
+ 			this.showWarning("Wait for the current response to finish before reloading.");
