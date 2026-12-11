@@ -1,11 +1,10 @@
 # @upstart/pi-skills-patch
 
-Pi 1.6.0 is the minimum supported version. Version `0.1.0-alpha.6` includes exact-version `/skills` patches for Pi 1.6.0
-and 1.7.0; earlier Pi releases are no longer included. For Pi 1.8.0, 1.9.0, or 1.9.1, use the checkout's
-`./scripts/install-extensions.sh --skip-extensions` when the installed standalone release lacks the matching patch.
+Pi 1.6.0 is the minimum supported version. Version `0.1.0-alpha.7` includes exact-version `/skills` patches for Pi
+1.6.0, 1.7.0, 1.8.0, 1.9.0, and 1.9.1. Other Pi versions are not supported by this release.
 
 After installing the standalone alpha globally from the authenticated CodeArtifact registry
-(`npm install -g @upstart/pi-skills-patch@0.1.0-alpha.6`), run `pi-skills-patch` to locate
+(`npm install -g @upstart/pi-skills-patch@0.1.0-alpha.7`), run `pi-skills-patch` to locate
 `@earendil-works/pi-coding-agent`, verify its exact version and baseline checksums, and apply the corresponding patch.
 It refuses unknown/mixed states. It locates managed installs through the launcher's `install/current-version` file and
 also supports npm bins, Homebrew wrappers, and npm-backed shims. Set `PI_PACKAGE_DIR` if it cannot locate Pi.
