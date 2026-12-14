@@ -988,6 +988,31 @@ for (const version of patchVersions()) {
         "a project with no trust-requiring resources and no saved decision stays trusted",
       );
 
+      if (version === "1.0.0") {
+        // Upstream 1.0.0 did not consult the trust store at all for a resource-free checkout.
+        const trustPath = join(agentDir, "trust.json");
+        const savedTrust = await readFile(trustPath, "utf8");
+        await writeFile(trustPath, "{");
+        try {
+          const globalList = await runPatchedCli(patchedPackage, ["skills", "list"], {
+            agentDir,
+            cwd: undecided,
+            home,
+          });
+          assert.equal(globalList.code, 0, globalList.stderr);
+          assert.match(globalList.stdout, /^global-only\tuser catalog skill$/mu);
+          assert.match(globalList.stderr, /continuing without project trust/u);
+          assert.equal(
+            await probeHostProjectTrust(patchedPackage, { agentDir, cwd: undecided, home, probeRoot }),
+            false,
+            "an unreadable trust store allows resource-free sessions to start without project trust",
+          );
+          assert.equal(await readFile(trustPath, "utf8"), "{", "startup does not overwrite the broken store");
+        } finally {
+          await writeFile(trustPath, savedTrust);
+        }
+      }
+
       // Adding project-local skills to the distrusted project must not surface them through the patched catalog.
       await writeSkill(join(distrusted, ".pi", "skills", "project-config"), "project-config", "project .pi skill");
       await writeSkill(join(distrusted, ".agents", "skills", "project-agents"), "project-agents", "project skill");

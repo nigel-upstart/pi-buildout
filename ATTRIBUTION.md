@@ -888,10 +888,11 @@ activation or vendor unrelated upstream changes.
 
 The [integration patch](pi-overlay/versions/1.0.0/integration.patch) applies this fork's 1.9.1 skill-management and
 trust behavior to modified Pi 1.0.0 source: the loader, trust resolver, slash-command list, CLI and TUI dispatch, and
-skills guide. The RPC replacement reuses the 1.9.1 wrapper, preserving the process markers and dispatcher setup in Pi
-1.0.0. The runtime patch is regenerated from the exact upstream baseline; no generated patch from PR #89 is reused. The
-upstream MIT notice remains in `LICENSE`. The backport does not adopt automatic catalog activation, change the extension
-host floor, or vendor upstream source trees or bundled chunks.
+skills guide. The backport also handles errors in the new trust lookup without granting trust. The RPC replacement
+reuses the 1.9.1 wrapper, preserving the process markers and dispatcher setup in Pi 1.0.0. The runtime patch is
+regenerated from the exact upstream baseline; no generated patch from PR #89 is reused. The upstream MIT notice remains
+in `LICENSE`. The backport does not adopt automatic catalog activation, change the extension host floor, or vendor
+upstream source trees or bundled chunks.
 
 ## cross-spawn audit remediation
 

@@ -42,12 +42,12 @@ Measured against each clean package, edits to pre-existing upstream files:
 
 | Pre-existing upstream file                   | 1.0.0  | 1.6.0  | 1.7.0  | 1.8.0  | 1.9.0  | 1.9.1  |
 | -------------------------------------------- | ------ | ------ | ------ | ------ | ------ | ------ |
-| `dist/core/project-trust.js`                 | 4      | 0      | 2      | 2      | 2      | 2      |
+| `dist/core/project-trust.js`                 | 14     | 0      | 2      | 2      | 2      | 2      |
 | `dist/core/resource-loader.js`               | 22     | 16     | 22     | 22     | 22     | 22     |
 | `dist/core/slash-commands.js`                | 1      | 1      | 1      | 1      | 1      | 1      |
-| `dist/main.js`                               | 24     | 5      | 22     | 22     | 22     | 22     |
+| `dist/main.js`                               | 26     | 5      | 22     | 22     | 22     | 22     |
 | `dist/modes/interactive/interactive-mode.js` | 33     | 26     | 31     | 31     | 31     | 31     |
-| **Total**                                    | **84** | **48** | **78** | **78** | **78** | **78** |
+| **Total**                                    | **96** | **48** | **78** | **78** | **78** | **78** |
 
 Pi 1.6.0 builds the shared `skill-management*.ts` modules as-is. Pi 1.7.0 applies a version-local diff to the copied
 modules for startup trust discovery and invalid-path diagnostics without changing the 1.6.0 artifacts. Its runtime also
@@ -55,8 +55,9 @@ copies the CLI skill array for each session so mutations do not escape that sess
 `resolvePath` import. Pi 1.8.0 reuses the 1.7.0 integration patch byte-for-byte; its seam edits match 1.7.0 line for
 line. Pi 1.9.0 and 1.9.1 rebase those edits onto their shifted TUI sources and prevent reload from saving implicit trust
 when a variable-based repository activation could become checkout-relative on a later launch. Pi 1.0.0 backports the
-1.9.1 behavior, including that trust guard, to its older CLI, trust resolver, and TUI. The CLI/RPC wrappers are
-identical across supported versions.
+1.9.1 behavior, including that trust guard, to its older CLI, trust resolver, and TUI. If the trust store is unreadable,
+the backport warns and starts a resource-free checkout without trust. The CLI/RPC wrappers are identical across
+supported versions.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number

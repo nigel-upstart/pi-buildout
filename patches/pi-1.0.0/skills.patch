@@ -35,17 +35,31 @@ index 041eee2..b571534
 +
 +main(["--mode", "rpc", ...process.argv.slice(2)]);
 diff --git a/dist/core/project-trust.js b/dist/core/project-trust.js
-index 2f85768..52647dd 100644
+index 2f85768..aa0f635 100644
 --- a/dist/core/project-trust.js
 +++ b/dist/core/project-trust.js
-@@ -18,8 +18,8 @@ export async function resolveProjectTrusted(options) {
+@@ -14,12 +14,22 @@ function saveProjectTrustPromptResult(trustStore, result) {
+         trustStore.setMany(result.updates);
+     }
+ }
++// A checkout with no trust-requiring resources can start even if its saved trust cannot be read.
++export function readImplicitProjectTrustDecision(cwd, trustStore) {
++    try {
++        return trustStore.get(cwd);
++    }
++    catch (error) {
++        console.error(`Could not read saved project trust; continuing without project trust: ${String(error)}`);
++        return false;
++    }
++}
+ export async function resolveProjectTrusted(options) {
      if (options.trustOverride !== undefined) {
          return options.trustOverride;
      }
 -    if (!hasTrustRequiringProjectResources(options.cwd)) {
 -        return true;
 +    if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
-+        return options.trustStore.get(options.cwd) ?? true;
++        return readImplicitProjectTrustDecision(options.cwd, options.trustStore) ?? true;
      }
      if (options.extensionsResult) {
          const { result, errors } = await emitProjectTrustEvent(options.extensionsResult, { type: "project_trust", cwd: options.cwd }, options.projectTrustContext);
@@ -1131,17 +1145,21 @@ index 170a066..11b18fa 100644
  //# sourceMappingURL=slash-commands.js.map
 \ No newline at end of file
 diff --git a/dist/main.js b/dist/main.js
-index 312ef4f..00c9902 100644
+index 312ef4f..138e710 100644
 --- a/dist/main.js
 +++ b/dist/main.js
-@@ -26,6 +26,7 @@ import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.js";
+@@ -26,9 +26,10 @@ import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.js";
  import { exportFromFile } from "./core/export-html/index.js";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.js";
  import { resolveCliModel, resolveModelScope } from "./core/model-resolver.js";
 +import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.js";
  import { ModelRuntime } from "./core/model-runtime.js";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.js";
- import { resolveProjectTrusted } from "./core/project-trust.js";
+-import { resolveProjectTrusted } from "./core/project-trust.js";
++import { readImplicitProjectTrustDecision, resolveProjectTrusted } from "./core/project-trust.js";
+ import { formatMissingSessionCwdPrompt, getMissingSessionCwdIssue, MissingSessionCwdError, } from "./core/session-cwd.js";
+ import { assertValidSessionId, SessionManager } from "./core/session-manager.js";
+ import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.js";
 @@ -486,6 +487,10 @@ export async function main(args, options) {
          process.exitCode = await runMcpCommand(args.slice(1), { cwd, agentDir });
          return;
@@ -1178,7 +1196,7 @@ index 312ef4f..00c9902 100644
 -                parsed.projectTrustOverride ??
 -                (!hasTrustRequiringResources || trustStore.get(cwd) === true));
 +        const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
-+            (shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
++            (shouldResolveProjectTrust ? undefined : readImplicitProjectTrustDecision(cwd, trustStore));
 +        const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
          const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
          const services = await createAgentSessionServices({

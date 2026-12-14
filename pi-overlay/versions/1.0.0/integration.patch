@@ -112,7 +112,7 @@ index 19d2bf2..81629b3 100644
  Use a [Pi package](packages.md) to distribute one or more skills through npm or git. Keep environment setup inside the skill and declare any required runtime dependencies in the package.
  
 diff --git a/src/core/project-trust.ts b/src/core/project-trust.ts
-index b9ece17..055031c 100644
+index b9ece17..218c802 100644
 --- a/src/core/project-trust.ts
 +++ b/src/core/project-trust.ts
 @@ -16,6 +16,7 @@ export interface ResolveProjectTrustedOptions {
@@ -123,14 +123,28 @@ index b9ece17..055031c 100644
  	extensionsResult?: LoadExtensionsResult;
  	projectTrustContext: ProjectTrustContext;
  	onExtensionError?: (message: string) => void;
-@@ -47,8 +48,8 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
+@@ -43,12 +44,22 @@ function saveProjectTrustPromptResult(trustStore: ProjectTrustStore, result: Pro
+ 	}
+ }
+ 
++// A checkout with no trust-requiring resources can start even if its saved trust cannot be read.
++export function readImplicitProjectTrustDecision(cwd: string, trustStore: ProjectTrustStore): boolean | null {
++	try {
++		return trustStore.get(cwd);
++	} catch (error) {
++		console.error(`Could not read saved project trust; continuing without project trust: ${String(error)}`);
++		return false;
++	}
++}
++
+ export async function resolveProjectTrusted(options: ResolveProjectTrustedOptions): Promise<boolean> {
  	if (options.trustOverride !== undefined) {
  		return options.trustOverride;
  	}
 -	if (!hasTrustRequiringProjectResources(options.cwd)) {
 -		return true;
 +	if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
-+		return options.trustStore.get(options.cwd) ?? true;
++		return readImplicitProjectTrustDecision(options.cwd, options.trustStore) ?? true;
  	}
  
  	if (options.extensionsResult) {
@@ -228,17 +242,21 @@ index 934de40..830d012 100644
  	{ name: "quit", description: `Quit ${APP_NAME}` },
  ];
 diff --git a/src/main.ts b/src/main.ts
-index d9c6ce3..064e490 100644
+index d9c6ce3..91cc322 100644
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -46,6 +46,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
+@@ -46,9 +46,10 @@ import { exportFromFile } from "./core/export-html/index.ts";
  import type { InlineExtension } from "./core/extensions/types.ts";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
  import { resolveCliModel, resolveModelScope, type ScopedModel } from "./core/model-resolver.ts";
 +import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
  import { ModelRuntime } from "./core/model-runtime.ts";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
- import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
+-import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
++import { type AppMode, readImplicitProjectTrustDecision, resolveProjectTrusted } from "./core/project-trust.ts";
+ import type { CreateAgentSessionOptions } from "./core/sdk.ts";
+ import {
+ 	formatMissingSessionCwdPrompt,
 @@ -617,6 +618,11 @@ export async function main(args: string[], options?: MainOptions) {
  		return;
  	}
@@ -278,7 +296,7 @@ index d9c6ce3..064e490 100644
 -				parsed.projectTrustOverride ??
 -				(!hasTrustRequiringResources || trustStore.get(cwd) === true));
 +		const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
-+			(shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
++			(shouldResolveProjectTrust ? undefined : readImplicitProjectTrustDecision(cwd, trustStore));
 +		const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
  		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
  		const services = await createAgentSessionServices({
