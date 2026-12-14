@@ -674,6 +674,17 @@ for (const version of patchVersions()) {
     await writeSkill(skill, "fixture", "listed only when activated");
     await writeOfflineModel(agentDir);
 
+    // The in-process reload and trust checks also spawn Git. During pre-push, Git exports
+    // GIT_DIR for this worktree; without isolation those checks inspect the wrong repository.
+    const previousGitEnvironment = new Map(gitEnvironmentKeys.map((key) => [key, process.env[key]]));
+    for (const key of gitEnvironmentKeys) delete process.env[key];
+    t.after(() => {
+      for (const [key, value] of previousGitEnvironment) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
     async function rpcSkills(args) {
       const { code, stdout, stderr } = await runPatchedCli(
         patchedPackage,
