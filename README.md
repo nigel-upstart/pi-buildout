@@ -41,7 +41,9 @@ The installer verifies the installed pi package against the versioned `/skills` 
 of runtime files from that patch's checksum manifest, stages and verifies the patch, then replaces those files. For
 bundled pi releases, the versioned patch delegates the published entrypoints to the patched unbundled runtime. The
 installer can also migrate recognized earlier patch states and rejects unknown or mixed states. It does not modify pi
-settings. Use `--skip-skill-loading-patch` to install only the extensions.
+settings. Use `--skip-skill-loading-patch` to install only the extensions. For exact Pi **1.0.0**, the
+[standalone backport](patches/pi-1.0.0/README.md) applies via `./scripts/install-extensions.sh --skip-extensions`; the
+extensions still require Pi 1.6.0 or newer.
 
 The vendored OpenTelemetry extension now installs by default. It exports traces, metrics, and logs to the staging
 collector and captures full content unless overridden in Pi settings or the environment. **Review the data-capture
@@ -107,6 +109,7 @@ and `patches/pi-<version>/` contains the generated artifacts for each supported 
 ```bash
 npm run patches:build                                   # regenerate every version's patch and checksum manifests
 npm run patches:check                                   # fail if any version's committed artifacts are stale
+node scripts/build-pi-patch.mjs --version 1.0.0 --check # check the 1.0.0 backport
 node scripts/build-pi-patch.mjs --version 1.6.0 --check # check the 1.6.0 patch
 node scripts/build-pi-patch.mjs --version 1.7.0 --check # check the 1.7.0 patch
 node scripts/build-pi-patch.mjs --version 1.8.0 --check # check the 1.8.0 patch
@@ -126,19 +129,19 @@ Use Node.js 22.19 or newer. The root test suite and the vendored OTel extension 
 router's cost tests pin the root development model registry. The Pi contract canary tests the 1.6.0 floor and the latest
 released Pi in isolation, within the router/OTel and subagents host peer range (`>=1.6.0 <2.0.0`).
 
-The installer requires Pi 1.6.0 or newer in both extension-only and patch-only modes. It discovers managed installs
-through the launcher's `install/current-version` file, as well as npm bins, Homebrew wrappers, and npm-backed shims.
-Managed launchers are recognized by both literal `PI_MANAGED_INSTALL_ROOT=` and `/install/current-version` signatures,
-or a `managed-install.json` marker declaring `kind: pi-managed-install`, numeric `schemaVersion: 1`, and
-`layout: releases-v1`. Launchers are inspected, never executed. A recognized but broken managed install fails without
-falling back to an unrelated global Pi; its active package version must match the pointer. Unrelated sibling `install`
-directories do not override ordinary wrapper discovery.
+Extension installation requires Pi 1.6.0 or newer. Patch-only mode also supports the exact Pi 1.0.0 release. The
+installer discovers managed installs through the launcher's `install/current-version` file, as well as npm bins,
+Homebrew wrappers, and npm-backed shims. Managed launchers are recognized by both literal `PI_MANAGED_INSTALL_ROOT=` and
+`/install/current-version` signatures, or a `managed-install.json` marker declaring `kind: pi-managed-install`, numeric
+`schemaVersion: 1`, and `layout: releases-v1`. Launchers are inspected, never executed. A recognized but broken managed
+install fails without falling back to an unrelated global Pi; its active package version must match the pointer.
+Unrelated sibling `install` directories do not override ordinary wrapper discovery.
 
-Only Pi `1.6.0`, `1.7.0`, `1.8.0`, `1.9.0`, and `1.9.1` have checksum-verified `/skills` patches. For other compatible
-versions at or above the 1.6.0 minimum, use `--skip-skill-loading-patch` to install only the extensions. The patch-drift
-workflow tests every patched version against clean runtime packages. Locally, tests that need a real Pi package use the
-pinned 1.6.0 dependency or a clean exact-version package supplied via `PI_SKILLS_TEST_PACKAGES` (a path-delimited list
-of package directories with `node_modules`). Tests skip if no matching clean package is available.
+Only Pi `1.0.0`, `1.6.0`, `1.7.0`, `1.8.0`, `1.9.0`, and `1.9.1` have checksum-verified `/skills` patches. For other
+compatible versions at or above the 1.6.0 minimum, use `--skip-skill-loading-patch` to install only the extensions. The
+patch-drift workflow tests every patched version against clean runtime packages. Locally, tests that need a real Pi
+package use the pinned 1.6.0 dependency or a clean exact-version package supplied via `PI_SKILLS_TEST_PACKAGES` (a
+path-delimited list of package directories with `node_modules`). Tests skip if no matching clean package is available.
 
 Install [ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the repository's
 Git hooks:

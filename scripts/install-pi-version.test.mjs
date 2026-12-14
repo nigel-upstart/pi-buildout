@@ -43,8 +43,8 @@ function run(layout, args = ["--skip-extensions"], overrides = {}) {
   });
 }
 
-test("installer rejects Pi below 1.6.0 in all modes without changing installed extensions", async (context) => {
-  for (const version of ["0.87.1", "1.0.3", "1.2.0", "1.5.2", "1.6.0-rc.1"]) {
+test("installer rejects unsupported Pi versions below 1.6.0 in all modes", async (context) => {
+  for (const version of ["0.87.1", "1.0.0-rc.1", "1.0.0+build.1", "1.0.3", "1.2.0", "1.5.2", "1.6.0-rc.1"]) {
     const layout = await fixture(context, version);
     const installed = join(layout.agent, "extensions", "router", "index.ts");
     await mkdir(dirname(installed), { recursive: true });
@@ -56,6 +56,19 @@ test("installer rejects Pi below 1.6.0 in all modes without changing installed e
       assert.equal(await readFile(installed, "utf8"), "old router\n");
     }
   }
+});
+
+test("installer allows only patch mode on Pi 1.0.0 and still verifies the baseline", async (context) => {
+  const layout = await fixture(context, "1.0.0");
+  for (const args of [[], ["--skip-skill-loading-patch"]]) {
+    const result = run(layout, args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Unsupported Pi version 1\.0\.0; Pi >=1\.6\.0 is required.*--skip-extensions/u);
+  }
+
+  const result = run(layout);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /does not match this patch baseline; refusing to modify it/u);
 });
 
 test("installer rejects malformed versions and an explicit unrelated package", async (context) => {

@@ -66,6 +66,7 @@ async function applyPatchTo(target, patchText) {
 
 for (const version of patchVersions()) {
   const patchText = await readFile(join(patchDirectoryFor(version), "skills.patch"), "utf8");
+  const hasSessionIsolation = version === "1.0.0" || isAtLeast(version, "1.7.0");
 
   test(`pi ${version}: the builtin command list registers /skills with its argument hint`, () => {
     const added = addedLinesFor(patchText, "dist/core/slash-commands.js");
@@ -91,7 +92,7 @@ for (const version of patchVersions()) {
 
   test(`pi ${version}: interactive mode forwards the session skill list so session scope can mutate it`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    if (isAtLeast(version, "1.7.0")) {
+    if (hasSessionIsolation) {
       assert.match(added, /const session = this\.session;/u);
       assert.match(added, /additionalSkillPaths: session\.resourceLoader\.additionalSkillPaths/u);
     } else {
@@ -108,7 +109,7 @@ for (const version of patchVersions()) {
     );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
-    if (isAtLeast(version, "1.7.0")) {
+    if (hasSessionIsolation) {
       assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\)/u, "each session owns its skill list");
     }
   });

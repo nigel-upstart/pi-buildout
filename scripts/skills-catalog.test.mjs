@@ -704,7 +704,8 @@ for (const version of patchVersions()) {
     assert.deepEqual(await rpcSkills(["--no-skills"]), []);
     assert.deepEqual(await rpcSkills(["--no-skills", "--skill", skill]), ["skill:fixture"]);
 
-    if (isAtLeast(version, "1.7.0")) {
+    const hasHardenedActivation = version === "1.0.0" || isAtLeast(version, "1.7.0");
+    if (hasHardenedActivation) {
       // Bad and empty paths must not activate the checkout or stop an otherwise valid skill.
       await writeSkill(cwd, "project", "should not load from an empty expansion");
       const malformedPath = "file:///bad%ZZ";
@@ -825,7 +826,7 @@ for (const version of patchVersions()) {
         "reload cannot save implicit trust with a pending repository-relative skill",
       );
       assert.equal(await exists(trustFile), false);
-      if (isAtLeast(version, "1.9.0")) {
+      if (version === "1.0.0" || isAtLeast(version, "1.9.0")) {
         const variable = "PI_REPO_SKILL_TRUST_FIXTURE";
         const previous = process.env[variable];
         const configPath = join(agentDir, "repo-skills.json");
@@ -998,8 +999,7 @@ for (const version of patchVersions()) {
         "the host stays untrusted once project-local skills exist",
       );
 
-      // Pi 1.5.0 (#11521): non-collision skill warnings, including the overlay's unresolved-entry warning, render
-      // under [Skill warnings]; real name collisions stay distinguishable as collision diagnostics.
+      // Preserve diagnostic types and Pi's version-specific UI label. Pi 1.5.0 (#11521) updated the label.
       const diagnosticsAgentDir = join(fixtureRoot, "diagnostics-agent");
       const duplicateA = join(fixtureRoot, "duplicates", "a", "duplicate");
       const duplicateB = join(fixtureRoot, "duplicates", "b", "duplicate");
@@ -1010,9 +1010,10 @@ for (const version of patchVersions()) {
         writeSkill(invalid, "Bad_Name", "invalid name fixture"),
       ]);
       const malformedPath = "file:///bad%ZZ";
+      const hasHardenedActivation = version === "1.0.0" || isAtLeast(version, "1.7.0");
       await writeJson(join(diagnosticsAgentDir, "skills.json"), {
         enabled: [
-          ...(isAtLeast(version, "1.7.0") ? [malformedPath, ""] : []),
+          ...(hasHardenedActivation ? [malformedPath, ""] : []),
           "missing-skill",
           duplicateA,
           duplicateB,
@@ -1026,7 +1027,7 @@ for (const version of patchVersions()) {
       });
       await diagnosticsLoader.reload();
       const { diagnostics } = diagnosticsLoader.getSkills();
-      if (isAtLeast(version, "1.7.0")) {
+      if (hasHardenedActivation) {
         const hasMalformedWarning = () =>
           diagnosticsLoader
             .getSkills()
@@ -1075,8 +1076,12 @@ for (const version of patchVersions()) {
       const interactive = await readFile(join(patchedPackage, "dist/modes/interactive/interactive-mode.js"), "utf8");
       const patchText = await readFile(join(patchDirectory, "skills.patch"), "utf8");
       assert.doesNotMatch(patchText, /\[Skill (?:warnings|conflicts)\]/u, "the patch never rewrites the label");
-      assert.match(interactive, /\[Skill warnings\]/u);
-      assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
+      if (version === "1.0.0") {
+        assert.match(interactive, /\[Skill conflicts\]/u, "backport preserves upstream 1.0.0's label");
+      } else {
+        assert.match(interactive, /\[Skill warnings\]/u);
+        assert.doesNotMatch(interactive, /\[Skill conflicts\]/u);
+      }
 
       // Pi 1.5.0 (#10488) folds path identity through getResourcePathKey. A skill activated by catalog name and
       // by an aliased path must still load once through the patched resolver and loader merge.

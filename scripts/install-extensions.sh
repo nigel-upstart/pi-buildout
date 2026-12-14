@@ -248,7 +248,7 @@ if [[ -z "$PI_PACKAGE_DIR" ]]; then
   fi
 fi
 if [[ -z "$PI_PACKAGE_DIR" ]] || ! is_pi_package "$PI_PACKAGE_DIR"; then
-  printf 'Could not locate @earendil-works/pi-coding-agent; install Pi >=1.6.0 or set PI_PACKAGE_DIR.\n' >&2
+  printf 'Could not locate @earendil-works/pi-coding-agent; install Pi or set PI_PACKAGE_DIR.\n' >&2
   exit 1
 fi
 PI_PACKAGE_DIR=$(realpath "$PI_PACKAGE_DIR")
@@ -258,16 +258,21 @@ PI_VERSION=$(node -e '
   const version = require(process.argv[1]).version;
   const match = typeof version === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!match || (match[4] && match[4].split(".").some(identifier => /^0\d+$/.test(identifier)))) {
-    console.error(`Invalid Pi version: ${String(version)}. Pi >=1.6.0 is required.`);
+    console.error(`Invalid Pi version: ${String(version)}.`);
     process.exit(1);
   }
   const [, major, minor, patch, prerelease] = match;
-  if (BigInt(major) < 1n || (BigInt(major) === 1n && (BigInt(minor) < 6n || (BigInt(minor) === 6n && BigInt(patch) === 0n && prerelease)))) {
-    console.error(`Unsupported Pi version ${version}; Pi >=1.6.0 is required. Upgrade Pi before installing.`);
+  const supportsExtensions = BigInt(major) > 1n ||
+    (BigInt(major) === 1n && (BigInt(minor) > 6n || (BigInt(minor) === 6n && (BigInt(patch) > 0n || !prerelease))));
+  // The legacy backport is patch-only and must match the exact published version.
+  const legacyPatchOnly = process.argv[2] === "0" && version === "1.0.0";
+  if (!supportsExtensions && !legacyPatchOnly) {
+    const hint = version === "1.0.0" ? " To apply only the /skills patch, use --skip-extensions." : "";
+    console.error(`Unsupported Pi version ${version}; Pi >=1.6.0 is required.${hint}`);
     process.exit(1);
   }
   process.stdout.write(version);
-' "$PI_PACKAGE_DIR/package.json")
+' "$PI_PACKAGE_DIR/package.json" "$INSTALL_EXTENSIONS")
 
 if ((INSTALL_EXTENSIONS)) && [[ -e "$EXTENSION_DIR/otel" || -L "$EXTENSION_DIR/otel" ]]; then
   # Never replace or remove an unrelated Pi extension occupying the managed name.

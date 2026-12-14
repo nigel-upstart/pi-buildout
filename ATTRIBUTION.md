@@ -877,6 +877,22 @@ of the fork's replacements. The runtime patch is rebuilt against the exact 1.9.1
 remains in `LICENSE`. It carries the same implicit-trust guard as the 1.9.0 port and does not adopt automatic catalog
 activation or vendor unrelated upstream changes.
 
+## Pi 1.0.0 `/skills` runtime backport
+
+- Source: `@earendil-works/pi-coding-agent@1.0.0` (MIT), <https://github.com/earendil-works/pi>
+- Upstream revision: `a13d35a742c6ef8462812a28fbe1d8c8b7431c32` (`v1.0.0`)
+- Inputs: release source archive verified against the published `SHA256SUMS`; npm tarball pinned by SHA-256 and registry
+  integrity
+- Prior local work: [PR #89](https://github.com/nigel-upstart/pi-buildout/pull/89) at
+  `b03552d565a4503d3ba4d958b811a069e7805a1b` (MIT); reused the release pins, workspace build order, and CLI wrapper
+
+The [integration patch](pi-overlay/versions/1.0.0/integration.patch) applies this fork's 1.9.1 skill-management and
+trust behavior to modified Pi 1.0.0 source: the loader, trust resolver, slash-command list, CLI and TUI dispatch, and
+skills guide. The RPC replacement reuses the 1.9.1 wrapper, preserving the process markers and dispatcher setup in Pi
+1.0.0. The runtime patch is regenerated from the exact upstream baseline; no generated patch from PR #89 is reused. The
+upstream MIT notice remains in `LICENSE`. The backport does not adopt automatic catalog activation, change the extension
+host floor, or vendor upstream source trees or bundled chunks.
+
 ## cross-spawn audit remediation
 
 - Source: MIT-licensed `cross-spawn` 7.1.2, <https://github.com/moxystudio/node-cross-spawn>
@@ -926,10 +942,10 @@ high/critical findings for these selected versions. Dependency only; no minimatc
 - License declared by the package: MIT
 
 [`pi-overlay`](pi-overlay) is the authored form of the `/skills` runtime patch. It generates the current artifacts in
-`patches/pi-1.6.0/`, `patches/pi-1.7.0/`, `patches/pi-1.8.0/`, `patches/pi-1.9.0/`, and `patches/pi-1.9.1/`. It also
-generated the now-retired artifacts in `patches/pi-0.85.1/`, `patches/pi-0.87.1/`, `patches/pi-1.0.3/`,
-`patches/pi-1.0.4/`, `patches/pi-1.1.0/`, `patches/pi-1.3.0/`, `patches/pi-1.4.0/`, `patches/pi-1.5.0/`, and
-`patches/pi-1.5.2/`.
+`patches/pi-1.0.0/`, `patches/pi-1.6.0/`, `patches/pi-1.7.0/`, `patches/pi-1.8.0/`, `patches/pi-1.9.0/`, and
+`patches/pi-1.9.1/`. It also generated the now-retired artifacts in `patches/pi-0.85.1/`, `patches/pi-0.87.1/`,
+`patches/pi-1.0.3/`, `patches/pi-1.0.4/`, `patches/pi-1.1.0/`, `patches/pi-1.3.0/`, `patches/pi-1.4.0/`,
+`patches/pi-1.5.0/`, and `patches/pi-1.5.2/`.
 
 `pi-overlay/skill-management-core.ts` and `pi-overlay/skill-management.ts` are original code for this repository. They
 are a TypeScript reimplementation of the `dist/core/skill-management.js` previously authored here as JavaScript,

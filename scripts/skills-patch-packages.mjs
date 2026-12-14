@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { sortVersions } from "./build-pi-patch.mjs";
 
 export const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-export const minimumPatchVersion = "1.6.0";
+export const minimumPatchVersion = "1.0.0";
 
 /** Every version that has both an authored overlay and committed patch artifacts. */
 export function patchVersions() {
