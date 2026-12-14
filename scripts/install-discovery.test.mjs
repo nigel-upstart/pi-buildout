@@ -6,11 +6,14 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { findCleanPackage, minimumPatchVersion, readBaselineManifest } from "./skills-patch-packages.mjs";
+import { findCleanPackage, readBaselineManifest } from "./skills-patch-packages.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const installer = join(root, "scripts/install-extensions.sh");
 const packageName = "@earendil-works/pi-coding-agent";
+// This offline discovery test must use the clean package installed by npm ci, not a legacy backport fixture.
+const { devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+const fixtureVersion = devDependencies[packageName];
 
 async function manifest(directory, value = { name: packageName, version: "9.9.9" }) {
   await mkdir(directory, { recursive: true });
@@ -71,7 +74,7 @@ async function managedFixture(context) {
   const result = await fixture(context);
   const managed = join(result.agent, "install");
   const pointer = join(managed, "current-version");
-  const active = join(managed, "releases", minimumPatchVersion, "node_modules", packageName);
+  const active = join(managed, "releases", fixtureVersion, "node_modules", packageName);
   await mkdir(managed, { recursive: true });
   const launcher = join(result.agent, "bin/pi");
   // Official signature only, not a copy of the launcher. Execution must never occur.
@@ -83,16 +86,16 @@ async function managedFixture(context) {
   );
   // The install project is not the active Pi package.
   await manifest(managed, { name: "pi-managed-install", version: "0.0.0" });
-  await writeFile(pointer, `${minimumPatchVersion}\n`);
-  await manifest(active, { name: packageName, version: minimumPatchVersion });
+  await writeFile(pointer, `${fixtureVersion}\n`);
+  await manifest(active, { name: packageName, version: fixtureVersion });
   return { ...result, managed, pointer, active };
 }
 
-test(`managed launcher patches the active ${minimumPatchVersion} release without invoking npm`, async (context) => {
+test(`managed launcher patches the active ${fixtureVersion} release without invoking npm`, async (context) => {
   const f = await managedFixture(context);
-  const { packageRoot, problem } = await findCleanPackage(minimumPatchVersion, { requireDependencies: false });
+  const { packageRoot, problem } = await findCleanPackage(fixtureVersion, { requireDependencies: false });
   assert.ok(packageRoot, problem);
-  const { present } = await readBaselineManifest(minimumPatchVersion);
+  const { present } = await readBaselineManifest(fixtureVersion);
   for (const { relativePath } of present) {
     const destination = join(f.active, relativePath);
     await mkdir(dirname(destination), { recursive: true });
@@ -100,7 +103,7 @@ test(`managed launcher patches the active ${minimumPatchVersion} release without
   }
   const result = await f.run();
   assert.equal(result.code, 0, result.stderr);
-  assert.ok(result.stdout.includes(`Applied /skills patch for pi ${minimumPatchVersion}\n`), result.stdout);
+  assert.ok(result.stdout.includes(`Applied /skills patch for pi ${fixtureVersion}\n`), result.stdout);
   const again = await f.run();
   assert.equal(again.code, 0, again.stderr);
   assert.match(again.stdout, /already applied/u);
@@ -156,7 +159,7 @@ for (const problem of [
         await manifest(f.active, { name: packageName, version: "9.9.9" });
         break;
       case "wrong identity":
-        await manifest(f.active, { name: "unrelated", version: minimumPatchVersion });
+        await manifest(f.active, { name: "unrelated", version: fixtureVersion });
         break;
       default:
         assert.fail(problem);
