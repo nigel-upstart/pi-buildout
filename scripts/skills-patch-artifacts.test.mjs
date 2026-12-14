@@ -20,6 +20,7 @@ for (const version of versions) {
     const [patch, baseline, patched] = await Promise.all(
       ["skills.patch", "baseline.sha256", "patched.sha256"].map((name) => readFile(join(patchDir, name), "utf8")),
     );
+    assert.doesNotMatch(patch, /^(?:old|new) mode /mu, "the patch must preserve installed file permissions");
     const paths = patchedFileList(patch);
     const declared = manifest.trackedFiles;
     const changed = declared.filter((entry) => entry.source !== "unchanged");
