@@ -1,7 +1,9 @@
 # @upstart/pi-skills-patch
 
 Pi 1.6.0 is the minimum supported version. Version `0.1.0-alpha.7` includes exact-version `/skills` patches for Pi
-1.6.0, 1.7.0, 1.8.0, 1.9.0, and 1.9.1. Other Pi versions are not supported by this release.
+1.6.0, 1.7.0, 1.8.0, 1.9.0, and 1.9.1. For Pi 1.10.0, apply the patch from
+[a source checkout](https://github.com/nigel-upstart/pi-buildout/blob/main/patches/pi-1.10.0/README.md); the published
+alpha.7 does not include it.
 
 After installing the standalone alpha globally from the authenticated CodeArtifact registry
 (`npm install -g @upstart/pi-skills-patch@0.1.0-alpha.7`), run `pi-skills-patch` to locate
