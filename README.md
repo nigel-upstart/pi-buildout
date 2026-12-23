@@ -12,7 +12,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `extensions/otel`                      | Vendored OpenTelemetry fork: GenAI spans, metrics, and logs over OTLP (opt-out)             | [`extensions/otel/README.md`](extensions/otel/README.md)                             |
 | `.agents/skills/installed-pi-patching` | Notes for patching the installed pi skill-loading behavior                                  | [skill README](.agents/skills/installed-pi-patching/README.md)                       |
-| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.10.0/README.md`](patches/pi-1.10.0/README.md)                         |
+| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.11.0/README.md`](patches/pi-1.11.0/README.md)                         |
 | `pi-overlay`                           | Authored TypeScript the generated `/skills` patches come from                               | [`pi-overlay/README.md`](pi-overlay/README.md)                                       |
 
 ## Installation
@@ -112,6 +112,7 @@ node scripts/build-pi-patch.mjs --version 1.7.0 --check  # check the 1.7.0 patch
 node scripts/build-pi-patch.mjs --version 1.8.0 --check  # check the 1.8.0 patch
 node scripts/build-pi-patch.mjs --version 1.9.0 --check  # check the 1.9.0 patch
 node scripts/build-pi-patch.mjs --version 1.9.1 --check  # check the 1.9.1 patch
+node scripts/build-pi-patch.mjs --version 1.11.0 --check # check the 1.11.0 patch
 node scripts/build-pi-patch.mjs --version 1.10.0 --check # check the 1.10.0 patch
 ```
 
@@ -135,11 +136,12 @@ or a `managed-install.json` marker declaring `kind: pi-managed-install`, numeric
 falling back to an unrelated global Pi; its active package version must match the pointer. Unrelated sibling `install`
 directories do not override ordinary wrapper discovery.
 
-Only Pi `1.6.0`, `1.7.0`, `1.8.0`, `1.9.0`, `1.9.1`, and `1.10.0` have checksum-verified `/skills` patches. For other
-compatible versions at or above the 1.6.0 minimum, use `--skip-skill-loading-patch` to install only the extensions. The
-patch-drift workflow tests every patched version against clean runtime packages. Locally, tests that need a real Pi
-package use the pinned 1.6.0 dependency or a clean exact-version package supplied via `PI_SKILLS_TEST_PACKAGES` (a
-path-delimited list of package directories with `node_modules`). Tests skip if no matching clean package is available.
+Only Pi `1.6.0`, `1.7.0`, `1.8.0`, `1.9.0`, `1.9.1`, `1.10.0`, and `1.11.0` have checksum-verified `/skills` patches.
+For other compatible versions at or above the 1.6.0 minimum, use `--skip-skill-loading-patch` to install only the
+extensions. The patch-drift workflow tests every patched version against clean runtime packages. Locally, tests that
+need a real Pi package use the pinned 1.6.0 dependency or a clean exact-version package supplied via
+`PI_SKILLS_TEST_PACKAGES` (a path-delimited list of package directories with `node_modules`). Tests skip if no matching
+clean package is available.
 
 Install [ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the repository's
 Git hooks:
