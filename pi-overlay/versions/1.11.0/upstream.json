@@ -1,0 +1,87 @@
+{
+  "package": "@earendil-works/pi-coding-agent",
+  "version": "1.11.0",
+  "repository": "https://github.com/earendil-works/pi",
+  "packageSubpath": "packages/coding-agent",
+  "gitHead": "968e93846beaa5c881d32ed95dd8b7be072e323f",
+  "sourceArchive": {
+    "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-1.11.0-source.tar.gz",
+    "sha256": "74f2987a961c9ae631f22d1d739eecad8f3091da66e6aee44eb96e3c8ce09374",
+    "rootDirectory": "pi-1.11.0",
+    "checksumsUrl": "https://github.com/earendil-works/pi/releases/download/v1.11.0/SHA256SUMS"
+  },
+  "npmTarball": {
+    "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.11.0.tgz",
+    "sha256": "a8d6a684af4c6744dafc12a72a58e85aa188534f54dee4db03a277e3a9e2638e",
+    "integrity": "sha512-fbrXgetaUwe5gn6rU4KUe5kzqZOzuupjmerbTNCa+0KPtkdJpVUkQEMC1WF93T1zT6qC+oOk961uUFKv24WbPA==",
+    "rootDirectory": "package"
+  },
+  "toolchain": {
+    "node": ">=22.19.0",
+    "typescript": "7.1.1-rc"
+  },
+  "workspaceBuildOrder": [
+    "packages/telemetry",
+    "packages/schema",
+    "packages/chord",
+    "packages/tui",
+    "packages/codemode",
+    "packages/mcp",
+    "packages/ai",
+    "packages/durable",
+    "packages/env",
+    "packages/agent"
+  ],
+  "trackedFiles": [
+    {
+      "path": "dist/core/project-trust.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/resource-loader.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/slash-commands.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/main.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/modes/interactive/interactive-mode.js",
+      "source": "built"
+    },
+    {
+      "path": "dist/core/skill-management.js",
+      "source": "built",
+      "added": true
+    },
+    {
+      "path": "dist/core/skill-management-core.js",
+      "source": "built",
+      "added": true
+    },
+    {
+      "path": "docs/skills.md",
+      "source": "patched-source"
+    },
+    {
+      "path": "dist/bundle/cli-runtime.js",
+      "source": "replacement"
+    },
+    {
+      "path": "dist/bundle/rpc-entry.js",
+      "source": "replacement"
+    },
+    {
+      "path": "dist/bundle/cli.js",
+      "source": "unchanged"
+    }
+  ],
+  "maxUpstreamEditedLines": 78,
+  "workspaceBuildScripts": {
+    "packages/ai": "build:offline"
+  }
+}

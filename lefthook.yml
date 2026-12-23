@@ -7,8 +7,10 @@ pre-commit:
       stage_fixed: true
     eslint:
       glob: "*.{js,mjs,cjs,ts,mts,cts}"
-      # Match the vendored OTel ignore in eslint.config.mjs. Keep warnings for other paths.
-      exclude: "extensions/otel/**"
+      # Match ESLint's ignores for vendored OTel and versioned Pi runtime replacements.
+      exclude:
+        - "extensions/otel/**"
+        - "pi-overlay/versions/*/replacements/dist/**"
       run: npx eslint --fix --max-warnings 0 {staged_files}
       stage_fixed: true
     markdown:

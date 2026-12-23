@@ -272,7 +272,8 @@ function buildCodingAgent(sourceRoot, manifest) {
     const directory = join(sourceRoot, workspace);
     // Upstream's `packages/ai` build does not emit one generated module that the source archive omits.
     // tsgo still emits usable output, so a non-zero status here is not fatal; the artifact comparison is.
-    const status = run("npm", ["run", "build"], { cwd: directory });
+    const script = manifest.workspaceBuildScripts?.[workspace] ?? "build";
+    const status = run("npm", ["run", script], { cwd: directory });
     if (status !== 0) console.log(`  note: ${workspace} build exited ${status}; continuing`);
   }
   runOrThrow("npm", ["run", "build:unbundled"], { cwd: codingAgent });
