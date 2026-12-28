@@ -55,7 +55,7 @@ jobs:
         run: npm run patches:check
       - name: Verify catalog, activation, CLI, and bundled entrypoints for every supported Pi version
         run: |
-          for version in 1.6.0 1.7.0 1.8.0 1.9.0 1.9.1 1.10.0 1.11.0; do
+          for version in 1.6.0 1.7.0 1.8.0 1.9.0 1.9.1 1.10.0 1.11.0 1.12.0; do
             prefix="$RUNNER_TEMP/pi-skills-test-$version"
             # Allow fresh releases here because the test verifies each package against its pinned baseline.
             npm install --min-release-age=0 --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
