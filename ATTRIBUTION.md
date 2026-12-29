@@ -877,6 +877,18 @@ of the fork's replacements. The runtime patch is rebuilt against the exact 1.9.1
 remains in `LICENSE`. It carries the same implicit-trust guard as the 1.9.0 port and does not adopt automatic catalog
 activation or vendor unrelated upstream changes.
 
+## Pi 1.12.0 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.12.0` (MIT), <https://github.com/earendil-works/pi>
+- Upstream revision: `145f6b3a1f9239e82e587ad60a17290227ae1b55` (`v1.12.0`)
+- Inputs: release archive verified against published `SHA256SUMS` and npm tarball pinned by SHA-256 and registry
+  integrity
+
+The [integration patch](pi-overlay/versions/1.12.0/integration.patch) carries forward the 1.11.0 skill loader, project
+trust, CLI and interactive command behavior with version-local seam offsets. It modifies Pi source and reuses the
+previous CLI and RPC wrappers; unrelated code and bundled chunks are not adopted. The upstream MIT notice remains in
+`LICENSE`.
+
 ## Pi 1.11.0 `/skills` runtime patch
 
 - Source: `@earendil-works/pi-coding-agent@1.11.0` (MIT), <https://github.com/earendil-works/pi>
