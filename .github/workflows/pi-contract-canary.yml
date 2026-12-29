@@ -35,8 +35,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      # No repository `npm ci`: the contract tests import only Node built-ins and host-provided packages,
-      # which resolve from the isolated fixture, so the pinned development Pi is not even installed.
+      # Install checkout-owned dependencies, such as xstate, from the pinned lockfile.
+      # The contract loader still resolves Pi and TypeBox from the isolated fixture, not this install.
+      - name: Install pinned repository dependencies
+        run: npm ci --ignore-scripts --min-release-age=0 --registry=https://registry.npmjs.org/
       # A registry, install, coherence, or out-of-range failure fails the job instead of looking compatible.
       - name: Install Pi ${{ matrix.pi }} into an isolated prefix and run the contract tests
         env:
