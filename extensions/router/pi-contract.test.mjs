@@ -1,7 +1,7 @@
 // Pi host contract canary. Each test drives a real Pi session, extension runtime, and model runtime with
 // the offline fixture provider, and asserts the exact Pi behavior the router relies on, including the
 // accepted private `ModelRegistry.runtime` field. Ordinary CI runs it against the pinned development
-// Pi; the scheduled canary workflow reruns it against isolated Pi 1.6.0 and latest-release fixtures
+// Pi; the scheduled canary workflow reruns it against isolated previous and current stable release fixtures
 // (see scripts/pi-contract-canary.mjs), where PI_CONTRACT_EXPECTED_VERSION pins the version under test.
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync } from "node:fs";
@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { AgentSession, ModelRegistry, ModelRuntime, VERSION } from "@earendil-works/pi-coding-agent";
+import { isSupportedPi, SUPPORTED_RANGE } from "../../scripts/pi-contract-canary.mjs";
 import { parentSession, sdkFixture, streamMessage } from "./fixtures/pi-sdk.mjs";
 import { inProcessReviewRunner } from "./review-runner.ts";
 
@@ -74,8 +75,7 @@ test("the Pi under test resolves from the selected installation and is in the su
       assert.equal(version, pins[name], `${name} ${version} does not match the development pin ${pins[name]}`);
     }
   }
-  const [major, minor] = VERSION.split(".").map(Number);
-  assert.ok(major === 1 && minor >= 6, `Pi ${VERSION} is outside the supported >=1.6.0 <2.0.0 range`);
+  assert.ok(isSupportedPi(VERSION), `Pi ${VERSION} is outside the supported ${SUPPORTED_RANGE} range`);
 });
 
 test("an actual extension context exposes the private model runtime, and a reviewer reuses its auth and model", async (t) => {

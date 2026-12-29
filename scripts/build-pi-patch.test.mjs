@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,7 @@ import {
   diffGeneratedArtifacts,
   diffChecksumManifests,
   formatChecksumManifest,
+  overlayVersions,
   parseChecksumManifest,
   patchedFileList,
   sortVersions,
@@ -143,9 +144,6 @@ test("sortVersions orders dotted versions numerically rather than lexically", ()
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const versionsRoot = join(repositoryRoot, "pi-overlay", "versions");
-const overlayVersions = readdirSync(versionsRoot).filter((name) =>
-  existsSync(join(versionsRoot, name, "upstream.json")),
-);
 
 /** The post-image of one file in a unified diff: its context and added lines. */
 function patchedSection(patchText, path) {
@@ -164,7 +162,7 @@ function patchedSection(patchText, path) {
 
 // Offline counterpart to `npm run patches:check`: it cannot prove the build reproduces, but it catches an
 // overlay declaration that disagrees with the artifacts committed for it, for every supported version.
-for (const version of overlayVersions) {
+for (const version of overlayVersions()) {
   test(`pi ${version} committed artifacts agree with the overlay declaration`, () => {
     const manifest = JSON.parse(readFileSync(join(versionsRoot, version, "upstream.json"), "utf8"));
     const patchDirectory = join(repositoryRoot, "patches", `pi-${version}`);

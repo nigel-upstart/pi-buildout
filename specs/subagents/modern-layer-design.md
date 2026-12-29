@@ -793,6 +793,9 @@ checks, schema validation, epochs, and advice delivery stay outside the manager.
 
 ## 8. Minimum and latest released support
 
+This section records the design-time Pi baseline. The [current support windows](../../README.md#installation) govern
+development and installation.
+
 Supported `@earendil-works/pi-coding-agent` range: **`>=1.2.0 <2.0.0`**, inclusive of 1.2.0—not `>1.2.0`. Target
 **minimum + latest released**, not a historical matrix. Pi floor is **1.2.0**; npm latest released is currently
 **1.3.0**, within the supported 1.x range. Scheduled canary covers those two lanes; normal CI covers the repo pin.

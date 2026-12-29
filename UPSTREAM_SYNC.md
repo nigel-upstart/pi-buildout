@@ -28,10 +28,9 @@ git fetch https://github.com/zew1me/pi-buildout.git main:refs/remotes/zew1me/mai
 The local remote named `upstream` currently points at `nigel-upstart/pi-buildout`, not the external source; the explicit
 URL and `zew1me/main` reference above avoid syncing the fork back into itself.
 
-[PR #176](https://github.com/nigel-upstart/pi-buildout/pull/176) raises the minimum supported Pi version and root test
-pin to 1.6.0. The fork keeps exact-version `/skills` patches and runtime checks for Pi 1.6.0, 1.7.0, 1.8.0, 1.9.0,
-1.9.1, and 1.10.0. This is a local change, not a new sync point. Support claims and test results in the dated entries
-below describe those syncs.
+[PR #176](https://github.com/nigel-upstart/pi-buildout/pull/176) previously raised the extension floor and root test pin
+to 1.6.0. The dated entries below record the support and test results at each sync point. See the
+[current support windows](README.md#installation) for the versions this checkout supports.
 
 ## 2026-11-23 selective sync (`18417b62`)
 

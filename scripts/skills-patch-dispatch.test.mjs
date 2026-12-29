@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { applyPatchText, sortVersions } from "./build-pi-patch.mjs";
+import { applyPatchText } from "./build-pi-patch.mjs";
 import { findCleanPackage, patchDirectoryFor, patchVersions } from "./skills-patch-packages.mjs";
 
 /**
@@ -17,10 +17,6 @@ import { findCleanPackage, patchDirectoryFor, patchVersions } from "./skills-pat
  *
  * Every supported pi version's patch is checked, because each one is generated from its own integration seam.
  */
-
-function isAtLeast(version, minimum) {
-  return sortVersions([version, minimum])[0] === minimum;
-}
 
 /**
  * Returns the lines the patch adds to a given file.
@@ -91,12 +87,8 @@ for (const version of patchVersions()) {
 
   test(`pi ${version}: interactive mode forwards the session skill list so session scope can mutate it`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    if (isAtLeast(version, "1.7.0")) {
-      assert.match(added, /const session = this\.session;/u);
-      assert.match(added, /additionalSkillPaths: session\.resourceLoader\.additionalSkillPaths/u);
-    } else {
-      assert.match(added, /additionalSkillPaths: this\.session\.resourceLoader\.additionalSkillPaths/u);
-    }
+    assert.match(added, /const session = this\.session;/u);
+    assert.match(added, /additionalSkillPaths: session\.resourceLoader\.additionalSkillPaths/u);
     assert.match(added, /reload: \(\) => this\.handleReloadCommand\(\)/u);
   });
 
@@ -108,9 +100,7 @@ for (const version of patchVersions()) {
     );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
-    if (isAtLeast(version, "1.7.0")) {
-      assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\)/u, "each session owns its skill list");
-    }
+    assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\)/u, "each session owns its skill list");
   });
 
   test(`pi ${version}: the resource loader asks the shared module for active skills and keeps no skill API of its own`, () => {

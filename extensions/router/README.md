@@ -1,10 +1,10 @@
 # Model-aware router
 
-A task-leased, model-aware routing extension for Pi **1.6.0 or newer**, the release its tests and contract canary pin.
-It relies on the custom-start `before_agent_start` preparation and busy-start semantics Pi introduced in 1.2.0, which
-1.6.0 keeps as a `messageType` union of user and custom starts. The installer refuses older hosts, and the router also
-rejects them when loaded directly. It classifies semantic task features, applies deterministic eligibility/ranking
-policy, selects a versioned model prompt profile, and records an audit trail.
+A task-leased, model-aware routing extension tested on stable Pi **1.11.0 and 1.12.0**. The installer and direct router
+loading require stable Pi in the range `>=1.11.0 <2.0.0`. It relies on Pi's custom-start `before_agent_start`
+preparation, busy-start semantics, and the `messageType` union of user and custom starts. It classifies semantic task
+features, applies deterministic eligibility/ranking policy, selects a versioned model prompt profile, and records an
+audit trail.
 
 The extension starts in **shadow mode**: it logs and displays the route but does not change the model, effort, or system
 prompt. Like off mode, shadow exposes no router-only tools. Router safety is **advisory-only in every mode** and never
@@ -182,18 +182,15 @@ automatic review. They may perform explicitly requested external operations such
 The in-process reviewer reaches the parent's model runtime through Pi's private `ModelRegistry.runtime` field. If a Pi
 release removes or changes it, the review is skipped with a warning note instead of crashing. The offline Pi contract
 canary (`pi-contract.test.mjs`) fails clearly on that drift and also covers the other Pi host surfaces the router uses.
-Ordinary `npm test` runs it against the pinned development Pi; the daily `pi contract canary` workflow runs it against
-the supported floor (Pi 1.6.0) and the latest release, each installed in isolation by
-`node scripts/pi-contract-canary.mjs <1.6.0|latest>`. A latest release outside `>=1.6.0 <2.0.0` fails as an
-unsupported-upgrade investigation rather than being tested as supported.
+Ordinary `npm test` uses the development pin at the extension floor. The daily `pi contract canary` workflow tests Pi
+1.11.0 and 1.12.0, the exact previous and current stable releases. To run one in isolation, use
+`node scripts/pi-contract-canary.mjs 1.12.0` or pass the other matrix version. Advance both pins when adopting a new
+stable release.
 
-Tool arguments cross a second host boundary. Pi validates each model tool call against the tool's JSON Schema with the
-public `validateToolArguments` and hands the extension a coerced copy; from Pi 1.5.0 that validator is
-`@earendil-works/pi-schema`. TypeBox remains how the router authors its schemas and validates locally: the classifier,
-planning, and reviewer paths re-check the normalized value with `typebox/value` and do not coerce. The offline
-`pi-tool-arguments.test.mjs` contract (run by `npm test` and the canary) asserts accept/reject outcomes and normalized
-values, not host error wording, for TypeBox-authored and plain JSON Schema tools, including the documented difference
-that plain JSON Schema got only primitive coercion before Pi 1.5.0.
+Pi's public `validateToolArguments` validates each model tool call with `@earendil-works/pi-schema` and hands the
+extension a coerced copy. The classifier, planning, and reviewer paths check the normalized value with `typebox/value`
+without additional coercion. The offline `pi-tool-arguments.test.mjs` contract asserts acceptance, rejection, and
+normalization for both TypeBox-authored tools and plain JSON Schema tools.
 
 ## Start mode and enablement continuity
 
@@ -380,15 +377,16 @@ per provider, shared across leases, sessions, and pi processes on the machine (`
   no availability evidence. Each probe is recorded as a `health_probe` event with outcome, signal, remote state, and
   latency. A failed probe reports `answered` only when the adapter observed an HTTP response, and provider text is never
   kept.
-- **Deadlines and cancellation.** A probe has one 10-second router deadline. Pi `1.6.0` adapters interpret `timeoutMs`
-  differently (per attempt for Anthropic and OpenAI SDK clients, stream idle for Codex, response headers for Mistral,
-  ignored by Bedrock and Google), and some retry internally, so a probe passes the router deadline as `timeoutMs`, sets
-  `maxRetries: 0`, and aborts through its own signal when the deadline passes. The deadline is therefore the worst case
-  on every adapter, and residual SDK retries (Bedrock) stay inside it. Hitting the deadline counts as a `timeout`.
-  Aborting is local: no Pi adapter cancels a streamed request remotely, so the remote request may still complete and
-  bill. The router records the remote state of an aborted or timed-out probe as `unknown`, never as cancelled; that is
-  safe only because probes are stateless. The reviewed adapter table is `ADAPTER_TIMEOUT_SEMANTICS` in
-  `core/health-probe.ts`, and a test fails when a Pi upgrade ships an unreviewed streaming adapter.
+- **Deadlines and cancellation.** A probe has one 10-second router deadline. Pi adapters interpret `timeoutMs`
+  differently (per attempt for Anthropic and OpenAI SDK clients, stream idle for Codex, response headers for Mistral and
+  Google Interactions, ignored by Bedrock, Google Generative AI, and Vertex), and some retry internally. A probe passes
+  the router deadline as `timeoutMs`, sets `maxRetries: 0`, and aborts through its own signal when the deadline passes.
+  The deadline is therefore the worst case on every adapter, and residual SDK retries (Bedrock) stay inside it. Hitting
+  the deadline counts as a `timeout`. Aborting is local: no Pi adapter cancels a streamed request remotely, so the
+  remote request may still complete and bill. The router records the remote state of an aborted or timed-out probe as
+  `unknown`, never as cancelled; that is safe only because probes are stateless. The reviewed adapter table is
+  `ADAPTER_TIMEOUT_SEMANTICS` in `core/health-probe.ts`, and a test fails when a Pi upgrade ships an unreviewed
+  streaming adapter.
 - **Operator controls.** `/route circuits` lists persisted circuits with their effective state, failure and trip counts,
   cooldown deadline, and any held probe lease. `/route circuits reset <provider|provider/model|all>` forgets the
   matching records (a provider reset covers its endpoints); it records no success, so a failure observed earlier still
@@ -537,7 +535,7 @@ non-delegating extensions outside the boundary. Project trust and the working di
 [containerization guide](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/containerization.md),
 [CLI tool controls](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/cli.md#tools), and
 [settings reference](https://github.com/earendil-works/pi/blob/v1.6.0/packages/coding-agent/docs/settings.md#tools).
-These references describe Pi 1.6.0, the supported floor; check the installed host's help on newer releases.
+Consult the installed host's help for version-specific behavior.
 
 ### Independent reviewer sessions
 

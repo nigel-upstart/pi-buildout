@@ -13,25 +13,17 @@
 
 import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { sortVersions } from "./build-pi-patch.mjs";
+import { overlayVersions } from "./build-pi-patch.mjs";
 
 export const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-export const minimumPatchVersion = "1.6.0";
 
 /** Every version that has both an authored overlay and committed patch artifacts. */
 export function patchVersions() {
-  const versionsRoot = join(repositoryRoot, "pi-overlay", "versions");
-  return sortVersions(
-    readdirSync(versionsRoot).filter(
-      (version) =>
-        existsSync(join(versionsRoot, version, "upstream.json")) &&
-        existsSync(join(repositoryRoot, "patches", `pi-${version}`, "skills.patch")),
-    ),
-  );
+  return overlayVersions().filter((version) => existsSync(join(patchDirectoryFor(version), "skills.patch")));
 }
 
 export function patchDirectoryFor(version) {
