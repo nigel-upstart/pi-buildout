@@ -101,7 +101,7 @@ test("installer locates pi through the managed launcher shim", async (context) =
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-extension-installer-shim-"));
   context.after(() => rm(temporaryRoot, { force: true, recursive: true }));
   const agentDirectory = join(temporaryRoot, "agent");
-  const releaseVersion = "1.99.0";
+  const releaseVersion = "9.9.9";
   const packageDirectory = join(
     agentDirectory,
     "install",
