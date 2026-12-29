@@ -1,14 +1,24 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { countUpstreamEditedLines, patchedFileList } from "./build-pi-patch.mjs";
-import { minimumPatchVersion, patchDirectoryFor, patchVersions, repositoryRoot } from "./skills-patch-packages.mjs";
+import { countUpstreamEditedLines, overlayVersions, patchedFileList } from "./build-pi-patch.mjs";
+import { patchDirectoryFor, patchVersions, repositoryRoot } from "./skills-patch-packages.mjs";
 
 const versions = patchVersions();
-test(`pi ${minimumPatchVersion} is the oldest supported /skills patch`, () => {
-  assert.equal(versions[0], minimumPatchVersion);
+test("selection, regeneration, and shipped artifacts cover the same five stable Pi versions", async () => {
+  const expected = ["1.9.0", "1.9.1", "1.10.0", "1.11.0", "1.12.0"];
+  assert.deepEqual(versions, expected);
+  assert.deepEqual(overlayVersions(), expected);
+  const artifacts = await readdir(join(repositoryRoot, "patches"), { withFileTypes: true });
+  assert.deepEqual(
+    artifacts
+      .filter((entry) => entry.isDirectory() && /^pi-\d/u.test(entry.name))
+      .map((entry) => entry.name)
+      .toSorted(),
+    expected.map((version) => `pi-${version}`).toSorted(),
+  );
 });
 
 for (const version of versions) {

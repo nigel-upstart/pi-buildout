@@ -1559,11 +1559,11 @@ describe("advisory tool-call observation", () => {
 });
 
 describe("routerExtension", () => {
-  it("requires the Pi 1.6.0 baseline the router is tested against", () => {
-    for (const version of ["1.0.1", "1.1.0", "1.2.0", "1.3.0", "1.5.2", "1.6.0-rc.1", "1.6.0-beta.2", "broken"]) {
+  it("requires the Pi 1.11.0 baseline the router is tested against", () => {
+    for (const version of ["1.9.0", "1.10.0", "1.11.0-rc.1", "1.12.0-beta.2", "2.0.0", "1.11.0+..", "broken"]) {
       assert.equal(supportsRouterPiVersion(version), false, version);
     }
-    for (const version of ["1.6.0", "1.6.0+build.1", "1.6.1", "1.7.0", "2.0.0"]) {
+    for (const version of ["1.11.0", "1.11.0+build.1", "1.11.1", "1.12.0"]) {
       assert.equal(supportsRouterPiVersion(version), true, version);
     }
   });

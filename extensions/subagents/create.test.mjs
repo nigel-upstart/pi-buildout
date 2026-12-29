@@ -504,11 +504,11 @@ test("signaling spawn rejects extension-only models before constructing a child"
   const { ctx, lifecycle, events } = await harness(t, true);
   await lifecycle.session_start?.({}, ctx);
   for (const model of [
-    { ...getModel("openai", "o3"), provider: "test", id: "model" },
-    { ...getModel("openai", "o3"), id: "extension-only-model" },
-    { ...getModel("openai", "o3"), api: "extension-only-api" },
+    { ...getModel("openai", "gpt-5.4"), provider: "test", id: "model" },
+    { ...getModel("openai", "gpt-5.4"), id: "extension-only-model" },
+    { ...getModel("openai", "gpt-5.4"), api: "extension-only-api" },
     // Same provider, id, and API, but an extension-overridden endpoint.
-    { ...getModel("openai", "o3"), baseUrl: "https://extension-proxy.invalid/v1" },
+    { ...getModel("openai", "gpt-5.4"), baseUrl: "https://extension-proxy.invalid/v1" },
   ]) {
     ctx.modelRegistry.getAvailable = () => [model];
     const reply = await rpc(events, "spawn", {
@@ -541,7 +541,7 @@ function gate() {
 
 test("aborting a signaling spawn during child startup stops the new child at once", async (t) => {
   const { ctx, lifecycle, events } = await harness(t, true);
-  const builtin = getModel("openai", "o3");
+  const builtin = getModel("openai", "gpt-5.4");
   const originalAvailable = ctx.modelRegistry.getAvailable;
   ctx.modelRegistry.getAvailable = () => [...originalAvailable(), builtin];
   await lifecycle.session_start?.({}, ctx);
@@ -557,7 +557,7 @@ test("aborting a signaling spawn during child startup stops the new child at onc
     prompt: "Generic TASK",
     options: {
       description: "held-start",
-      model: "openai/o3",
+      model: "openai/gpt-5.4",
       thinkingLevel: "high",
       isolated: true,
       inheritContext: false,
@@ -576,7 +576,7 @@ test("aborting a signaling spawn during child startup stops the new child at onc
 
 test("signaling spawn launches an isolated task-only child with the explicit pair; tool defaults are unchanged", async (t) => {
   const { execute, ctx, lifecycle, events } = await harness(t, true);
-  const builtin = getModel("openai", "o3");
+  const builtin = getModel("openai", "gpt-5.4");
   const originalAvailable = ctx.modelRegistry.getAvailable;
   ctx.modelRegistry.getAvailable = () => [...originalAvailable(), builtin];
   await lifecycle.session_start?.({}, ctx);
@@ -586,7 +586,7 @@ test("signaling spawn launches an isolated task-only child with the explicit pai
     prompt: "Generic TASK",
     options: {
       description: "token-1",
-      model: "openai/o3",
+      model: "openai/gpt-5.4",
       thinkingLevel: "high",
       isolated: true,
       inheritContext: false,
@@ -598,7 +598,7 @@ test("signaling spawn launches an isolated task-only child with the explicit pai
   assert.equal(fixture.utilityPrompts.length, 0, "explicit model+effort must skip the manager classifier");
   assert.equal(fixture.compactions, 0);
   assert.equal(isolated.classification, "explicit");
-  assert.equal(isolated.model, "openai/o3");
+  assert.equal(isolated.model, "openai/gpt-5.4");
   assert.equal(isolated.effort, "high");
   assert.equal(isolated.contextMode, "none");
   assert.equal(buildKickoffPrompt(isolated.task, isolated.contextSummary), "Task:\nGeneric TASK");

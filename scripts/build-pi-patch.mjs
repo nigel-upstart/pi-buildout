@@ -309,7 +309,7 @@ function assertBuildReproducesBaseline(builtRoot, baselineRoot, manifest) {
  * Assembles the patched package tree: baseline, overwritten by built, documented and replacement files.
  *
  * An `unchanged` entry keeps its baseline bytes. It is tracked only so both manifests pin it, for a file the patch
- * depends on without editing, such as 1.6.0's `dist/bundle/cli.js` loader that selects the replaced
+ * depends on without editing, such as the `dist/bundle/cli.js` loader that selects the replaced
  * `cli-runtime.js`. The installer then refuses a package whose copy of it differs.
  */
 async function assemblePatchedTree(target, baselineRoot, builtRoot, patchedSourceRoot, overlayDir, manifest) {
@@ -471,7 +471,7 @@ function stageUpgradeArtifacts(sourceDir, targetDir) {
 }
 
 /** Every pi version with an authored overlay, i.e. every `pi-overlay/versions/<version>/upstream.json`. */
-function overlayVersions() {
+export function overlayVersions() {
   const versionsRoot = join(repositoryRoot, "pi-overlay", "versions");
   return sortVersions(
     readdirSync(versionsRoot, { withFileTypes: true })

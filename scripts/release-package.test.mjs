@@ -278,30 +278,12 @@ test("archive import closure accepts NodeNext .js-to-.ts but rejects missing or 
   assert.throws(() => assertImportClosure(directory, {}), /missing packaged import/);
 });
 
-test("every extension package declares the supported Pi 1.6.0 host range", () => {
-  const supported = ">=1.6.0 <2.0.0";
-  const parse = (version) => version.split(".").map(Number);
-  const compare = (left, right) => {
-    const [a, b] = [parse(left), parse(right)];
-    for (let index = 0; index < 3; index++) if (a[index] !== b[index]) return a[index] - b[index];
-    return 0;
-  };
-  const extensionKinds = Object.keys(extensionPackages);
-  assert.deepEqual(extensionKinds.toSorted(), [
-    "clear",
-    "codex-fast",
-    "effort",
-    "markdown-backlinks",
-    "router-otel",
-    "subagents",
-  ]);
-  for (const { kind, manifest } of manifests.filter(({ kind }) => extensionKinds.includes(kind))) {
-    const range = manifest.peerDependencies["@earendil-works/pi-coding-agent"];
-    assert.equal(range, supported, kind);
-    const [, floor, ceiling] = /^>=(\d+\.\d+\.\d+) <(\d+\.\d+\.\d+)$/.exec(range) ?? [];
-    const accepts = (version) => compare(version, floor) >= 0 && compare(version, ceiling) < 0;
-    for (const version of ["1.6.0", "1.6.1", "1.7.0", "1.99.0"]) assert.equal(accepts(version), true, version);
-    for (const version of ["1.5.2", "1.3.0", "1.2.0", "1.0.0", "2.0.0", "2.1.0"])
-      assert.equal(accepts(version), false, version);
+test("every extension package declares the supported Pi host range", () => {
+  const name = "@earendil-works/pi-coding-agent";
+  const supported = ">=1.11.0 <2.0.0";
+  for (const { kind, manifest } of manifests.filter(({ kind }) => kind !== "skills-patch")) {
+    assert.equal(manifest.peerDependencies[name], supported, kind);
   }
+  const otel = JSON.parse(readFileSync(join(root, "extensions", "otel", "package.json"), "utf8"));
+  assert.equal(otel.peerDependencies[name], supported);
 });

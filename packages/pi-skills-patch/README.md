@@ -1,17 +1,13 @@
 # @upstart/pi-skills-patch
 
-Pi 1.6.0 is the minimum supported version. Version `0.1.0-alpha.7` includes exact-version `/skills` patches for Pi
-1.6.0, 1.7.0, 1.8.0, 1.9.0, and 1.9.1. Apply the
-[Pi 1.10.0](https://github.com/nigel-upstart/pi-buildout/blob/main/patches/pi-1.10.0/README.md),
-[Pi 1.11.0](https://github.com/nigel-upstart/pi-buildout/blob/main/patches/pi-1.11.0/README.md), and
-[Pi 1.12.0](https://github.com/nigel-upstart/pi-buildout/blob/main/patches/pi-1.12.0/README.md) patches from a source
-checkout.
+Packages built from this checkout include exact-version patches for the five newest stable Pi releases. The current set
+is 1.9.0, 1.9.1, 1.10.0, 1.11.0, and 1.12.0. The patch set advances with each adopted stable release.
 
-After installing the standalone alpha globally from the authenticated CodeArtifact registry
-(`npm install -g @upstart/pi-skills-patch@0.1.0-alpha.7`), run `pi-skills-patch` to locate
-`@earendil-works/pi-coding-agent`, verify its exact version and baseline checksums, and apply the corresponding patch.
-It refuses unknown/mixed states. It locates managed installs through the launcher's `install/current-version` file and
-also supports npm bins, Homebrew wrappers, and npm-backed shims. Set `PI_PACKAGE_DIR` if it cannot locate Pi.
+Run `pi-skills-patch` from a package built with this patch set to locate `@earendil-works/pi-coding-agent`, verify its
+exact version and baseline checksums, and apply the corresponding patch. From a source checkout, run
+`./scripts/install-extensions.sh --skip-extensions`. Published alpha packages carry the patch set from their build. It
+refuses unknown/mixed states. It locates managed installs through the launcher's `install/current-version` file and also
+supports npm bins, Homebrew wrappers, and npm-backed shims. Set `PI_PACKAGE_DIR` if it cannot locate Pi.
 
 **This modifies the installed Pi package; it does not install extensions.**
 

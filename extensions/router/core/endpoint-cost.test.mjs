@@ -57,8 +57,8 @@ describe("endpoint effective cost", () => {
 
   it("pins weighted effective costs from the installed registry, including regional markup", () => {
     const cases = [
-      [requiredModel("amazon-bedrock", "openai.gpt-5.6-sol"), 17.600176],
-      [requiredModel("amazon-bedrock", "global.openai.gpt-5.6-sol"), 16.00016],
+      [requiredModel("amazon-bedrock", "openai.gpt-5.6-sol"), 26.12526125],
+      [requiredModel("amazon-bedrock", "global.openai.gpt-5.6-sol"), 23.7502375],
       [requiredModel("openai-codex", "gpt-5.6-sol"), 16],
       [requiredModel("openai", "gpt-5.6-sol"), 16.016],
       [requiredModel("amazon-bedrock", "global.anthropic.claude-sonnet-5"), 8.00008],
@@ -201,11 +201,11 @@ describe("cache-write classification", () => {
     assert.equal(cloudflare.cost.cacheWrite / cloudflare.cost.input, 1.25);
   });
 
-  it("pins the 1.6.0 registry boundary and its Opus 5 observation", async () => {
+  it("pins the 1.11.0 development registry and its Opus 5 observation", async () => {
     const packageJson = JSON.parse(
       await readFile(new URL("../../../node_modules/@earendil-works/pi-ai/package.json", import.meta.url), "utf8"),
     );
-    assert.equal(packageJson.version, "1.6.0");
+    assert.equal(packageJson.version, "1.11.0");
     assert.ok(getModel("anthropic", "claude-opus-5"));
   });
 });
@@ -246,7 +246,7 @@ describe("reference-mix effective cost", () => {
   };
   const BEDROCK_PREFERENCE_WEIGHT = 1.00001;
   // The two Anthropic rows are keyed by logical model; these are the Bedrock registry entries they record.
-  // The analysis recorded Haiku 4.5 at 1/5. Pi 1.6.0 keeps that rate only on the global profile and prices the
+  // The analysis recorded Haiku 4.5 at 1/5. The installed registry keeps that rate only on the global profile and prices the
   // regional `anthropic.` and `us.` profiles at 1.1/5.5; the regional test below pins that move explicitly.
   const BEDROCK_REGISTRY_ID = {
     "claude-haiku-4-5": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -258,13 +258,18 @@ describe("reference-mix effective cost", () => {
     return { provider: "amazon-bedrock", costPerMillion: { input, output, cacheRead, cacheWrite } };
   }
 
-  it("records the installed registry's rates for every audited endpoint", () => {
+  it("pins the current registry rates at the audited endpoints", () => {
     for (const modelId of Object.keys(BEDROCK)) {
       const { input, output, cacheRead, cacheWrite } = requiredModel(
         "amazon-bedrock",
         BEDROCK_REGISTRY_ID[modelId] ?? modelId,
       ).cost;
-      assert.deepEqual(rates(modelId).costPerMillion, { input, output, cacheRead, cacheWrite }, modelId);
+      // Keep the recorded reference mix below reproducible with its original rates.
+      const expected =
+        modelId === "openai.gpt-5.6-sol"
+          ? { input: 5.5, output: 33, cacheRead: 0.55, cacheWrite: 6.875 }
+          : rates(modelId).costPerMillion;
+      assert.deepEqual({ input, output, cacheRead, cacheWrite }, expected, modelId);
     }
   });
 
@@ -310,7 +315,7 @@ describe("reference-mix effective cost", () => {
     );
   });
 
-  it("pins Pi 1.6.0's regional Haiku 4.5 premium and keeps the recorded conclusions on that profile", () => {
+  it("pins the regional Haiku 4.5 premium and keeps the recorded conclusions on that profile", () => {
     // The router routes whichever Bedrock profile the operator scopes, so the regional premium must be
     // visible here rather than absorbed. The qualitative findings survive it: MiniMax's break-even still
     // falls as reuse rises (3.8x to 2.7x) and GLM-5 still crosses below 1.0 at high reuse.

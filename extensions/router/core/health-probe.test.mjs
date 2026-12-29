@@ -55,7 +55,10 @@ describe("adapter timeout semantics", () => {
       "cloudflare-workers-ai-system-one",
       "llama-cpp-classify",
       "openai-decisions",
+      "openrouter-chat-images",
       "openrouter-images",
+      "pi-decision",
+      "pi-image",
       "typesafe-system-one",
     ]);
     const shipped = readdirSync(apiDir)

@@ -1,6 +1,6 @@
 // Scheduled Pi host contract canary: install one released Pi into an isolated temporary prefix with
 // every @earendil-works package at the same version, confirm it is in the supported host range, and run
-// the offline contract tests against it. Usage: node scripts/pi-contract-canary.mjs <1.6.0|latest>
+// the offline contract tests against it. Usage: node scripts/pi-contract-canary.mjs <version|latest>
 //
 // This is compatibility reporting, not npm enforcement. A version outside the supported range is reported
 // as an unsupported-upgrade investigation and fails without being tested or treated as supported.
@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const SUPPORTED_RANGE = ">=1.6.0 <2.0.0";
+export const SUPPORTED_RANGE = ">=1.11.0 <2.0.0";
 const ROOT_PACKAGE = "@earendil-works/pi-coding-agent";
 const SCOPE = "@earendil-works/";
 const REGISTRY = "https://registry.npmjs.org/";
@@ -24,10 +24,8 @@ const CONTRACT_TESTS = [
 
 /** Whether a resolved release is inside SUPPORTED_RANGE. Prereleases and malformed versions are not. */
 export function isSupportedPi(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-  if (!match) return false;
-  const [major, minor] = [Number(match[1]), Number(match[2])];
-  return major === 1 && minor >= 6;
+  const match = /^1\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(version);
+  return match?.[1] !== undefined && BigInt(match[1]) >= 11n;
 }
 
 /** Every @earendil-works package reachable from the root package, each required at exactly `version`. */

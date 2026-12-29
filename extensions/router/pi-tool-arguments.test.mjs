@@ -1,10 +1,6 @@
-// Pi tool-argument validation and coercion contract. Pi validates every model tool call with the public
-// `validateToolArguments` before an extension sees it: Pi 1.5.0 compiles the tool's JSON Schema with
-// `@earendil-works/pi-schema` (coercing, on a structured clone); Pi 1.2.0-1.4.x ran TypeBox `Value.Convert` on
-// TypeBox-authored schemas and a narrower primitive coercion on plain JSON Schema. The router's local TypeBox
-// validators then check the normalized value semantically. These tests pin the outcomes the router relies on
-// (accept/reject and the normalized value), never host error wording, and run offline under ordinary
-// `npm test` and the scheduled floor/latest Pi contract canary (scripts/pi-contract-canary.mjs).
+// Pi validates tool calls with the public `validateToolArguments`, which coerces a structured clone
+// against the tool's JSON Schema. The router's TypeBox validators then check the normalized value.
+// The tests pin acceptance and normalization across the supported stable releases in the offline canary.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it, test } from "node:test";
@@ -25,14 +21,6 @@ import routerExtension from "./index.ts";
 import { classifyTaskWithPi } from "./pi-classifier.ts";
 import { inProcessReviewRunner } from "./review-runner.ts";
 
-const [major, minor] = VERSION.split(".").map(Number);
-/**
- * Documented semantic difference: before Pi 1.5.0 a plain (non-TypeBox) JSON Schema got only primitive coercion,
- * so the structural normalizations below (singleton to array, fractional integer truncation, null to `"null"`)
- * applied to TypeBox-authored schemas only. From 1.5.0 both are one JSON Schema and normalize identically.
- */
-const PI_SCHEMA_HOST = major > 1 || minor >= 5;
-
 const base = { ...conservativeFeatures("fixture"), confidence: 0.95, risk: "low" };
 /** The same classifier schema as a plain JSON Schema object, as an MCP server or hand-written tool would send it. */
 const plainTaskFeaturesSchema = JSON.parse(JSON.stringify(TaskFeaturesSchema));
@@ -41,7 +29,7 @@ const SCHEMAS = [
   ["plain JSON Schema", plainTaskFeaturesSchema],
 ];
 
-/** Host normalizations the classifier path accepts. `structural` ones reach plain JSON Schema only on Pi >= 1.5. */
+/** Host normalizations the classifier path accepts for both schema forms. */
 const NORMALIZED = [
   {
     name: "numeric strings become numbers, including nested integers",
@@ -67,20 +55,17 @@ const NORMALIZED = [
     name: "a single value becomes a one-item array",
     args: { ...base, evidence: "one reason" },
     expected: { ...base, evidence: ["one reason"] },
-    structural: true,
   },
   {
     // Lossy, but the host's documented conversion; the semantic range checks still run on the result.
     name: "a fractional integer truncates",
     args: { ...base, expectedAgentTurns: 2.5 },
     expected: { ...base, expectedAgentTurns: 2 },
-    structural: true,
   },
   {
     name: "null in a required string array becomes the string null",
     args: { ...base, evidence: null },
     expected: { ...base, evidence: ["null"] },
-    structural: true,
   },
 ];
 
@@ -121,13 +106,8 @@ function validate(parameters, args, { rejects = false } = {}) {
 
 describe(`Pi ${VERSION} public tool-argument validator with the classifier schema`, () => {
   for (const [form, schema] of SCHEMAS) {
-    for (const { name, args, expected, structural } of NORMALIZED) {
-      const normalizes = !structural || form === "TypeBox-authored" || PI_SCHEMA_HOST;
-      it(`${form}: ${name}${normalizes ? "" : " (rejected before Pi 1.5)"}`, () => {
-        if (!normalizes) {
-          validate(schema, args, { rejects: true });
-          return;
-        }
+    for (const { name, args, expected } of NORMALIZED) {
+      it(`${form}: ${name}`, () => {
         const value = validate(schema, args);
         assert.deepEqual(value, expected);
         // The normalized value, not the raw arguments, is what the local semantic validator consumes.
@@ -142,7 +122,7 @@ describe(`Pi ${VERSION} public tool-argument validator with the classifier schem
       });
   }
 
-  it("normalizes TypeBox-authored and plain JSON Schema identically from Pi 1.5", { skip: !PI_SCHEMA_HOST }, () => {
+  it("normalizes TypeBox-authored and plain JSON Schema identically", () => {
     for (const { args } of NORMALIZED)
       assert.deepEqual(validate(TaskFeaturesSchema, args), validate(plainTaskFeaturesSchema, args));
   });

@@ -1,8 +1,9 @@
 # Pi `/skills` TypeScript overlay
 
 The authored form of the `/skills` runtime patch. Reviewed TypeScript here is the source of truth; the artifacts under
-`patches/pi-<version>/` are generated from it. Pi 1.6.0 is the minimum supported version; the overlay targets the exact
-Pi 1.6.0, 1.7.0, 1.8.0, 1.9.0, 1.9.1, 1.10.0, 1.11.0, and 1.12.0 releases.
+`patches/pi-<version>/` are generated from it. The overlay targets the five newest stable releases, currently Pi 1.9.0,
+1.9.1, 1.10.0, 1.11.0, and 1.12.0. When adding a release, retire both the oldest version's overlay and its generated
+artifacts, and run the full drift check.
 
 ## Layout
 
@@ -40,24 +41,19 @@ New logic goes in `skill-management*.ts`. Upstream files get imports and a call 
 
 Measured against each clean package, edits to pre-existing upstream files:
 
-| Pre-existing upstream file                   | 1.6.0  | 1.7.0  | 1.8.0  | 1.9.0  | 1.9.1  | 1.10.0–1.12.0 |
-| -------------------------------------------- | ------ | ------ | ------ | ------ | ------ | ------------- |
-| `dist/core/project-trust.js`                 | 0      | 2      | 2      | 2      | 2      | 2             |
-| `dist/core/resource-loader.js`               | 16     | 22     | 22     | 22     | 22     | 22            |
-| `dist/core/slash-commands.js`                | 1      | 1      | 1      | 1      | 1      | 1             |
-| `dist/main.js`                               | 5      | 22     | 22     | 22     | 22     | 22            |
-| `dist/modes/interactive/interactive-mode.js` | 26     | 31     | 31     | 31     | 31     | 31            |
-| **Total**                                    | **48** | **78** | **78** | **78** | **78** | **78**        |
+| Pre-existing upstream file                   | 1.9.0–1.12.0 |
+| -------------------------------------------- | ------------ |
+| `dist/core/project-trust.js`                 | 2            |
+| `dist/core/resource-loader.js`               | 22           |
+| `dist/core/slash-commands.js`                | 1            |
+| `dist/main.js`                               | 22           |
+| `dist/modes/interactive/interactive-mode.js` | 31           |
+| **Total**                                    | **78**       |
 
-Pi 1.6.0 builds the shared `skill-management*.ts` modules as-is. Pi 1.7.0 applies a version-local diff to the copied
-modules for startup trust discovery and invalid-path diagnostics without changing the 1.6.0 artifacts. Its runtime also
-copies the CLI skill array for each session so mutations do not escape that session, and reuses the existing interactive
-`resolvePath` import. Pi 1.8.0 reuses the 1.7.0 integration patch byte-for-byte; its seam edits match 1.7.0 line for
-line. Pi 1.9.0 and 1.9.1 rebase those edits onto their shifted TUI sources and prevent reload from saving implicit trust
-when a variable-based repository activation could become checkout-relative on a later launch. Pi 1.10.0 carries the
-1.9.1 edits and wrappers forward unchanged, with updated hunk offsets and runtime checksums. Pi 1.11.0 rebases those
-edits across interactive-mode changes and builds with TypeScript `7.1.1-rc` from the release lockfile. Pi 1.12.0 carries
-the same seam edits and wrappers forward with updated offsets and runtime checksums.
+All five releases include startup trust discovery, invalid-path diagnostics, a per-session copy of CLI skill paths, and
+a guard against saving implicit trust for repository activations that can expand to checkout-relative paths. Each
+release pins the integration hunks and runtime checksums for its sources. Pi 1.11.0 and 1.12.0 build with TypeScript
+`7.1.1-rc` from their release lockfiles.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -103,12 +99,8 @@ and their upgrade manifests remain in Git history.
 
 Per version, `versions/<version>/upstream.json` pins the inputs. Two properties make this reproducible:
 
-- **The exact upstream commit is published.** Each pinned revision matches [`ATTRIBUTION.md`](../ATTRIBUTION.md). Pi
-  1.6.0 pins release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`; Pi 1.7.0 pins
-  `fb0fe823539f6d04850f6e34748c01f01f212e1f`; Pi 1.8.0 pins `867444aa64f64a5dd69efe74a620530fa5fd37ea`; Pi 1.9.0 pins
-  `1a6ac0bd5f435e21e35f1f9314ac24765664820d`; Pi 1.9.1 pins `85d8aa1104042064da11f68c1f77cbd931dbb769`; Pi 1.10.0 pins
-  `23b38e60d3506a7fefc2b31db65e680f4d7a8350`; Pi 1.11.0 pins `968e93846beaa5c881d32ed95dd8b7be072e323f`; Pi 1.12.0 pins
-  `145f6b3a1f9239e82e587ad60a17290227ae1b55`.
+- **The exact upstream commit is published.** Each retained release's pinned revision is listed in
+  [`ATTRIBUTION.md`](../ATTRIBUTION.md).
 - **Upstream ships a deterministic source archive.** Each GitHub release carries `pi-<version>-source.tar.gz` (built by
   upstream's `scripts/create-source-archive.sh`) alongside a `SHA256SUMS`. GitHub's _auto-generated_ tag tarballs are
   not byte-stable and are deliberately not used.

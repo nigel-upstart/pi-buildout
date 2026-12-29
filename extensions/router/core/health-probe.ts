@@ -6,13 +6,13 @@
  * the user's conversation: the request builder accepts no such input, so isolation is a property of
  * the type rather than a filter applied afterwards.
  *
- * Deadlines. The router owns the only clock. Pi 1.6.0 adapters interpret `timeoutMs` differently
+ * Deadlines. The router owns the only clock. Pi adapters interpret `timeoutMs` differently
  * (see `ADAPTER_TIMEOUT_SEMANTICS`) and several retry internally, so an adapter timeout layered on a
  * router deadline would double count: each retry would get its own full timeout. A probe therefore
  * passes the router deadline as `timeoutMs`, disables Pi-level retries, and aborts through its own
  * signal when the deadline passes, so the worst case is the router deadline for every adapter.
  *
- * Cancellation. Aborting a probe is local: it closes the HTTP or WebSocket stream. No Pi 1.6.0 adapter
+ * Cancellation. Aborting a probe is local: it closes the HTTP or WebSocket stream. No Pi adapter
  * sends a remote cancel for a streamed request (`cancelDeferred` exists only for deferred handles,
  * which probes never request), so the remote request may still complete and bill. The outcome
  * therefore records the remote state as `unknown`, never `cancelled`. That is acceptable only
@@ -100,7 +100,7 @@ export type AdapterTimeoutSemantics = {
 };
 
 /**
- * Reviewed against `@earendil-works/pi-ai` 1.6.0 (`dist/api/*.js`); review on upgrade. Under a probe's
+ * Adapter coverage follows the pinned `@earendil-works/pi-ai` release. Under a probe's
  * options the router's abort signal bounds every row, so a residual adapter retry stays inside the
  * same deadline rather than adding to it.
  */
@@ -117,6 +117,7 @@ export const ADAPTER_TIMEOUT_SEMANTICS: Readonly<Record<string, AdapterTimeoutSe
   // Ignore `timeoutMs`; AWS SDK standard retry still runs inside the abort signal.
   "bedrock-converse-stream": { timeoutMs: "none", residualRetries: "sdk_internal", remoteCancellation: "none" },
   "google-generative-ai": { timeoutMs: "none", residualRetries: "none", remoteCancellation: "none" },
+  "google-interactions": { timeoutMs: "response_headers", residualRetries: "none", remoteCancellation: "none" },
   "google-vertex": { timeoutMs: "none", residualRetries: "none", remoteCancellation: "none" },
   "pi-messages": { timeoutMs: "none", residualRetries: "none", remoteCancellation: "none" },
 });
